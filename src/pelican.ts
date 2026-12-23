@@ -131,6 +131,11 @@ export class Pelican {
     await this.request("POST", `/api/client/servers/${uuid}/power`, { signal });
   }
 
+  /** Type a command into a running server's console. */
+  async command(uuid: string, command: string) {
+    await this.request("POST", `/api/client/servers/${uuid}/command`, { command });
+  }
+
   /** A file's text, or "" if it does not exist. */
   async readFile(uuid: string, file: string): Promise<string> {
     // Asking for a missing file gives an unclear error, so look for each part of its path first.

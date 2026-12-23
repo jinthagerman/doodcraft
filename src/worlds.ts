@@ -1,6 +1,7 @@
 import type { Config } from "./config.ts";
 import type { Db, User, World } from "./db.ts";
 import { UserError } from "./errors.ts";
+import { guestList, recordKnock } from "./friends.ts";
 import { countPlayers } from "./ping.ts";
 import { type Pelican, PelicanError, type Server, type Signal } from "./pelican.ts";
 import { acceptVelocity, escapeProperty, findTemplate, mergeProperties } from "./templates.ts";
@@ -33,8 +34,7 @@ const FRESH_MS = 8_000;
 // Pelican may repeat an old state for 20 seconds after a power action.
 const SETTLE_MS = 30_000;
 const GIVE_UP_MS = 120_000;
-// Long enough that strangers knocking cannot use up Pelican's request limit.
-const WHITELIST_MS = 10_000;
+const GUESTS_ONLY = { "white-list": "true", "enforce-whitelist": "true" };
 const PAPER_CONFIG = "config/paper-global.yml";
 // Names that will be needed for other things under the same domain.
 const RESERVED = new Set(["www", "mc", "play", "lobby", "panel", "admin", "api", "proxy"]);
@@ -80,7 +80,8 @@ export class Worlds {
   private settling = new Map<number, { signal: Signal; until: number }>();
   private inFlight = new Set<number>();
   private emptySince = new Map<number, number>();
-  private whitelists = new Map<number, { at: number; uuids: Promise<Set<string>> }>();
+  /** The guest list each world was last told. */
+  private told = new Map<number, string>();
   private refreshedAt = 0;
   private refreshing?: Promise<void>;
   private queue: Promise<unknown> = Promise.resolve();
@@ -226,9 +227,9 @@ export class Worlds {
 
   /**
    * A player whose Microsoft sign-in the proxy has checked wants to join `host`. Wakes the world and says where it is,
-   * or throws a UserError to show the player. Nothing may be woken before the whitelist has been checked.
+   * or throws a UserError to show the player. Nothing may be woken before the guest list has been checked.
    */
-  async join(host: string, uuid: string): Promise<Backend & { name: string; title: string }> {
+  async join(host: string, uuid: string, player: string): Promise<Backend & { name: string; title: string }> {
     // The same answer for a wrong name and a missing invitation, so strangers cannot find out which worlds exist.
     const refused = new UserError("You're not on the list for this world, or its name is wrong. Ask whoever invited you.", 403);
     const suffix = `.${this.config.proxy!.domain}`;
@@ -237,14 +238,11 @@ export class Worlds {
     const slug = host.slice(0, -suffix.length);
     const world = this.all().find((w) => w.slug === slug && w.phase === "ready");
     if (!world) throw refused;
-    let allowed: Set<string>;
-    try {
-      allowed = await this.whitelist(world);
-    } catch (e) {
-      console.error(`whitelist of ${slug}:`, (e as Error).message);
-      throw new UserError("Can't reach the server computer right now. Try again later.", 502);
+    uuid = uuid.toLowerCase();
+    if (!guestList(this.db, world.id).some((g) => g.uuid === uuid)) {
+      recordKnock(this.db, world.id, { uuid, name: player }, this.now());
+      throw refused;
     }
-    if (!allowed.has(uuid.toLowerCase())) throw refused;
 
     return this.exclusive(async () => {
       await this.refresh();
@@ -263,6 +261,10 @@ export class Worlds {
           throw new UserError(`${world.name} didn't wake up. Try again in a moment.`, 502);
         }
       }
+      // The world checks its own list too. If it can't be told, it may still know this player.
+      if (status === "awake") {
+        await this.pushGuests(world).catch((e) => console.error(`guests of ${slug}:`, (e as Error).message));
+      }
       // They count as playing from now on, though the world does not know them yet.
       this.emptySince.delete(world.id);
       return { ...backend, name: world.slug, title: world.name };
@@ -271,8 +273,8 @@ export class Worlds {
 
   /** Put worlds to sleep that have been empty for a while. Called every minute. Never throws. */
   async sleepIdle(): Promise<void> {
-    if (!this.config.idleMinutes) return;
     await this.refresh();
+    if (!this.config.idleMinutes) return;
     await Promise.all(
       this.all().map(async (world) => {
         if (!(await this.isEmpty(world))) return void this.emptySince.delete(world.id);
@@ -297,17 +299,27 @@ export class Worlds {
     return this.countPlayers(backend.host, backend.port).then((n) => n === 0, () => false);
   }
 
-  /** The ids of everyone on a world's own whitelist, which can be read while it sleeps. */
-  private whitelist(world: World): Promise<Set<string>> {
-    const known = this.whitelists.get(world.id);
-    if (known && this.now() - known.at < WHITELIST_MS) return known.uuids;
-    const uuids = this.pelican.readFile(world.pelican_uuid!, "whitelist.json").then((text) => {
-      const entries = JSON.parse(text || "[]") as { uuid: string }[];
-      return new Set(entries.map((e) => e.uuid.toLowerCase()));
-    });
-    this.whitelists.set(world.id, { at: this.now(), uuids });
-    uuids.catch(() => this.whitelists.delete(world.id)); // ask again next time
-    return uuids;
+  /** Tell awake worlds about changed guest lists. Sleeping ones are told when they start. Never throws. */
+  async updateGuests(): Promise<void> {
+    await this.refresh();
+    await Promise.all(
+      this.all()
+        .filter((w) => w.phase === "ready" && this.status(w) === "awake")
+        .map((world) => this.exclusive(() => this.pushGuests(world)).catch((e) => console.error(`guests of ${world.slug}:`, (e as Error).message))),
+    );
+  }
+
+  private async pushGuests(world: World) {
+    const text = this.guests(world);
+    if (this.told.get(world.id) === text) return;
+    await this.pelican.writeFile(world.pelican_uuid!, "whitelist.json", text);
+    // Also sends away anyone who is no longer on it.
+    await this.pelican.command(world.pelican_uuid!, "whitelist reload");
+    this.told.set(world.id, text);
+  }
+
+  private guests(world: World) {
+    return JSON.stringify(guestList(this.db, world.id), null, 2);
   }
 
   /** Take a world whose server is already gone off the list. */
@@ -319,6 +331,9 @@ export class Worlds {
   }
 
   private async start(world: World) {
+    const guests = this.guests(world);
+    await this.pelican.writeFile(world.pelican_uuid!, "whitelist.json", guests);
+    this.told.set(world.id, guests);
     if (this.config.proxy) await this.joinProxy(world, this.config.proxy.secret);
     await this.signal(world, "start");
   }
@@ -333,7 +348,7 @@ export class Worlds {
     // In this order: without its own sign-in check, the world must already refuse everyone but the proxy.
     await change(PAPER_CONFIG, (text) => acceptVelocity(text, secret));
     await change("server.properties", (text) =>
-      mergeProperties(text, { "online-mode": "false", "white-list": "true", "enforce-whitelist": "true" }),
+      mergeProperties(text, { "online-mode": "false", ...GUESTS_ONLY }),
     );
   }
 
@@ -441,7 +456,7 @@ export class Worlds {
   private async configure(world: World) {
     const uuid = world.pelican_uuid!;
     const old = await this.pelican.readFile(uuid, "server.properties");
-    const settings = { ...findTemplate(world.template)?.properties, motd: escapeProperty(world.name) };
+    const settings = { ...findTemplate(world.template)?.properties, motd: escapeProperty(world.name), ...GUESTS_ONLY };
     await this.pelican.writeFile(uuid, "server.properties", mergeProperties(old, settings));
     await this.pelican.writeFile(uuid, "eula.txt", "eula=true\n");
   }

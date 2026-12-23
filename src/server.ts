@@ -4,7 +4,9 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { type Auth, SESSION_SECONDS } from "./auth.ts";
 import type { User } from "./db.ts";
 import { UserError } from "./errors.ts";
+import type { Friends } from "./friends.ts";
 import type { Signal } from "./pelican.ts";
+import { isUuid, type Players } from "./players.ts";
 import { templates } from "./templates.ts";
 import type { Worlds } from "./worlds.ts";
 
@@ -38,7 +40,12 @@ async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> 
 
 const digest = (text: string) => createHash("sha256").update(text).digest();
 
-export function makeServer(auth: Auth, worlds: Worlds, proxyToken?: string) {
+const done = async (task: unknown) => {
+  await task;
+  return {};
+};
+
+export function makeServer(auth: Auth, worlds: Worlds, friends: Friends, players: Players, proxyToken?: string) {
   const setCookie = (res: ServerResponse, token: string, seconds: number) =>
     res.setHeader("Set-Cookie", `${COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${seconds}`);
 
@@ -48,8 +55,8 @@ export function makeServer(auth: Auth, worlds: Worlds, proxyToken?: string) {
       if (!timingSafeEqual(digest(req.headers.authorization ?? ""), digest(`Bearer ${proxyToken}`))) {
         throw new UserError("Wrong proxy token.", 401);
       }
-      const { host, uuid } = await readBody(req);
-      return worlds.join(String(host ?? ""), String(uuid ?? ""));
+      const { host, uuid, name } = await readBody(req);
+      return worlds.join(String(host ?? ""), String(uuid ?? ""), String(name ?? ""));
     }
     const body = req.method === "GET" ? {} : await readBody(req);
 
@@ -67,11 +74,11 @@ export function makeServer(auth: Auth, worlds: Worlds, proxyToken?: string) {
     const user: User | undefined = auth.session(sessionToken(req));
     if (!user) throw new UserError("Sign in first.", 401);
     if (route === "GET /api/me") {
-      return { ...user, templates: templates.map(({ id, title, blurb }) => ({ id, title, blurb })) };
+      return { ...user, account: friends.account(user), templates: templates.map(({ id, title, blurb }) => ({ id, title, blurb })) };
     }
     if (route === "GET /api/worlds") {
       const list = await worlds.list(user);
-      return { worlds: list, reachable: worlds.reachable };
+      return { worlds: list, reachable: worlds.reachable, waiting: friends.waiting(user) };
     }
     if (route === "POST /api/worlds") return worlds.create(user, String(body.name ?? ""), String(body.template ?? ""));
 
@@ -81,6 +88,26 @@ export function makeServer(auth: Auth, worlds: Worlds, proxyToken?: string) {
       await worlds.remove(user, Number(match[1]));
       return {};
     }
+
+    const text = (key: string) => String(body[key] ?? "");
+    const skin = /^GET \/api\/skins\/([0-9a-f-]+)$/.exec(route)?.[1];
+    if (skin && isUuid(skin)) {
+      const png = await players.skin(skin);
+      if (png) return png;
+    }
+    if (route === "GET /api/friends") return friends.overview(user);
+    if (route === "POST /api/players") return friends.find(text("name"));
+    if (route === "POST /api/account") return done(friends.setAccount(user, text("name"), text("uuid")));
+    if (route === "POST /api/friends") return done(friends.add(user, text("name"), text("uuid"), body.worlds));
+    const account = /^DELETE \/api\/account\/(\d+)$/.exec(route);
+    if (account) return done(friends.removeAccount(user, Number(account[1])));
+    const friend = /^(POST|DELETE) \/api\/friends\/(\d+)$/.exec(route);
+    if (friend) {
+      const id = Number(friend[2]);
+      return done(friend[1] === "POST" ? friends.change(user, id, body.worlds) : friends.remove(user, id));
+    }
+    const knock = /^POST \/api\/knocks\/(\d+)\/([0-9a-f-]+)\/(ask|allow|dismiss)$/.exec(route);
+    if (knock) return done(friends[knock[3] as "ask" | "allow" | "dismiss"](user, Number(knock[1]), knock[2]!));
     throw new UserError("Not found.", 404);
   }
 
@@ -92,6 +119,12 @@ export function makeServer(auth: Auth, worlds: Worlds, proxyToken?: string) {
     try {
       if (path.startsWith("/api/")) {
         const data = await api(req, res, path);
+        if (Buffer.isBuffer(data)) {
+          res.setHeader("Cache-Control", "private, max-age=3600");
+          res.setHeader("Content-Type", "image/png");
+          res.end(data);
+          return;
+        }
         res.setHeader("Cache-Control", "no-store");
         res.setHeader("Content-Type", "application/json");
         res.end(JSON.stringify(data));

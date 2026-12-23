@@ -54,6 +54,34 @@ export function openDb(path: string): Db {
       pelican_uuid TEXT,
       created_at INTEGER NOT NULL
     );
+    -- Each family member's own Minecraft account, which may join every world.
+    CREATE TABLE IF NOT EXISTS accounts (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      uuid TEXT NOT NULL,
+      name TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS friends (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      uuid TEXT NOT NULL,
+      name TEXT NOT NULL,
+      all_worlds INTEGER NOT NULL,
+      UNIQUE (owner_id, uuid)
+    );
+    CREATE TABLE IF NOT EXISTS friend_worlds (
+      friend_id INTEGER NOT NULL REFERENCES friends(id) ON DELETE CASCADE,
+      world_id INTEGER NOT NULL REFERENCES worlds(id) ON DELETE CASCADE,
+      PRIMARY KEY (friend_id, world_id)
+    );
+    -- People who were turned away. asked: the world's owner would like them let in.
+    CREATE TABLE IF NOT EXISTS knocks (
+      world_id INTEGER NOT NULL REFERENCES worlds(id) ON DELETE CASCADE,
+      uuid TEXT NOT NULL,
+      name TEXT NOT NULL,
+      at INTEGER NOT NULL,
+      asked INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (world_id, uuid)
+    );
   `);
   return db;
 }

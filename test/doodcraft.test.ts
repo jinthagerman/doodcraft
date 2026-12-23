@@ -9,12 +9,26 @@ import { type FakeOptions, startFakePelican } from "../src/fake-pelican.ts";
 import { acceptVelocity, escapeProperty, mergeProperties } from "../src/templates.ts";
 import { Pelican } from "../src/pelican.ts";
 import { countPlayers } from "../src/ping.ts";
+import { Players } from "../src/players.ts";
 import { slugify, Worlds } from "../src/worlds.ts";
 
 const cleanup: (() => void)[] = [];
 afterEach(() => {
   for (const stop of cleanup.splice(0)) stop();
 });
+
+/** Knows Pal, Buddy and Alex_MC. Pal has a skin. */
+const PEOPLE: Record<string, string> = { pal: "1".repeat(12) + "4111" + "8" + "1".repeat(15), buddy: "2".repeat(12) + "4222" + "8" + "2".repeat(15), alex_mc: "3".repeat(12) + "4333" + "8" + "3".repeat(15) };
+const PNG = Buffer.from("\x89PNG\r\n", "latin1");
+const fakeMojang = (async (url: string) => {
+  const name = /\/lookup\/name\/(\w+)$/.exec(url)?.[1]?.toLowerCase();
+  if (name === "down") return new Response("", { status: 500 });
+  if (name) return PEOPLE[name] ? Response.json({ id: PEOPLE[name], name: name[0]!.toUpperCase() + name.slice(1) }) : new Response("", { status: 404 });
+  if (url === "https://textures.minecraft.net/texture/abc123") return new Response(PNG);
+  if (!url.startsWith("https://sessionserver.mojang.com/")) throw new Error(`unexpected request: ${url}`);
+  const skin = url.endsWith(PEOPLE.pal!) ? "http://textures.minecraft.net/texture/abc123" : "http://evil.example/texture/abc123";
+  return Response.json({ properties: [{ name: "textures", value: Buffer.from(JSON.stringify({ textures: { SKIN: { url: skin } } })).toString("base64") }] });
+}) as unknown as typeof fetch;
 
 async function setup(env: NodeJS.ProcessEnv = {}, timing: Partial<FakeOptions> = {}) {
   const fake = await startFakePelican({ appKey: "app", clientKey: "client", installMs: 20, startMs: 20, stopMs: 20, ...timing });
@@ -23,7 +37,7 @@ async function setup(env: NodeJS.ProcessEnv = {}, timing: Partial<FakeOptions> =
     ACCEPT_MINECRAFT_EULA: "true", ...env,
   });
   const db = openDb(":memory:");
-  const app = await startApp(db, config, 0, "127.0.0.1");
+  const app = await startApp(db, config, 0, "127.0.0.1", new Players(fakeMojang));
   cleanup.push(app.close, fake.close);
   app.auth.saveUser("Alex", "kid", "1111");
   app.auth.saveUser("Steve", "kid", "2222");
@@ -182,30 +196,33 @@ test("wrong PINs lock the account for a while, and a new PIN signs everyone out"
 });
 
 const PROXY = { JOIN_DOMAIN: "mc.example", PROXY_TOKEN: "token", VELOCITY_SECRET: "secret" };
-const FRIEND = "d2530e8d-249f-4e29-8a35-0d0bde0cb812";
+const FRIEND = "11111111-1111-4111-8111-111111111111";
 const STRANGER = "00000000-0000-4000-8000-000000000000";
 
 async function setupProxy(env: NodeJS.ProcessEnv = {}, timing: Partial<FakeOptions> = {}) {
   const all = await setup({ ...PROXY, ...env }, timing);
-  const join = async (host: string, uuid: string, token = "token") => {
+  const join = async (host: string, uuid: string, token = "token", name = "Someone") => {
     const r = await fetch(`http://127.0.0.1:${all.app.port}/api/proxy/join`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-      body: JSON.stringify({ host, uuid }),
+      body: JSON.stringify({ host, uuid, name }),
     });
     return { status: r.status, data: (await r.json()) as any };
   };
-  const invite = (name: string) =>
-    [...all.fake.servers.values()].find((s) => s.name === name)!.files.set("whitelist.json", JSON.stringify([{ uuid: FRIEND, name: "Pal" }]));
+  /** Everyone in these tests' worlds belongs to Alex, whose friend this makes them. */
+  const invite = async (alex: Awaited<ReturnType<typeof all.as>>, id: number) => {
+    const r = await alex("POST", "friends", { name: "pal", uuid: FRIEND, worlds: [id] });
+    assert.equal(r.status, 200, r.data.error);
+  };
   return { ...all, join, invite };
 }
 
-test("joining wakes a world for someone on its whitelist and for nobody else", async () => {
+test("joining wakes a world for someone on its guest list and for nobody else", async () => {
   const { fake, as, until, join, invite } = await setupProxy();
   const alex = await as("Alex", "1111");
   const { id } = (await alex("POST", "worlds", { name: "Sky Base", template: "survival" })).data;
   assert.equal((await until(alex, "Sky Base", "awake")).address, "sky-base.mc.example");
-  invite("Sky Base");
+  await invite(alex, id);
   await alex("POST", `worlds/${id}/stop`);
   await until(alex, "Sky Base", "asleep");
 
@@ -226,18 +243,15 @@ test("joining wakes a world for someone on its whitelist and for nobody else", a
   await until(alex, "Sky Base", "awake");
 });
 
-test("waking by joining respects the memory limit, and an unreadable whitelist lets nobody in", async () => {
-  const { fake, as, until, join, invite } = await setupProxy({ MAX_AWAKE_MEMORY_MB: "4096" });
+test("waking by joining respects the memory limit", async () => {
+  const { as, until, join, invite } = await setupProxy({ MAX_AWAKE_MEMORY_MB: "4096" });
   const alex = await as("Alex", "1111");
   await alex("POST", "worlds", { name: "One", template: "survival" });
   await until(alex, "One", "awake");
-  await alex("POST", "worlds", { name: "Two", template: "survival" });
+  const { id } = (await alex("POST", "worlds", { name: "Two", template: "survival" })).data;
   await until(alex, "Two", "asleep");
-  invite("Two");
+  await invite(alex, id);
   assert.match((await join("two.mc.example", FRIEND)).data.error, /Too many worlds/);
-  invite("One");
-  fake.beforeReply = (route) => (route.includes("/files/") ? "drop" : undefined);
-  assert.equal((await join("one.mc.example", FRIEND)).status, 502);
 });
 
 test("behind a proxy, a world trusts the proxy before it stops checking sign-ins itself", async () => {
@@ -277,9 +291,9 @@ test("Paper's own settings survive turning on the proxy", () => {
 test("an empty world goes to sleep after a while, but never under someone", async () => {
   const { fake, db, config, as, until, invite } = await setupProxy({ IDLE_MINUTES: "10" });
   const alex = await as("Alex", "1111");
-  await alex("POST", "worlds", { name: "Base", template: "survival" });
+  const { id } = (await alex("POST", "worlds", { name: "Base", template: "survival" })).data;
   await until(alex, "Base", "awake");
-  invite("Base");
+  await invite(alex, id);
   let now = Date.now();
   let players: number | Error = 0;
   let asked = 0;
@@ -307,7 +321,7 @@ test("an empty world goes to sleep after a while, but never under someone", asyn
   assert.equal(await after(11), "running", "unknown is not empty");
   players = 0;
   await after(1);
-  await worlds.join("base.mc.example", FRIEND);
+  await worlds.join("base.mc.example", FRIEND, "Pal");
   assert.equal(await after(11), "running", "someone was just let in");
   // Someone gets in between the first and the last look.
   asked = 0;
@@ -353,6 +367,109 @@ test("counting players copes with split and wrong answers", async () => {
   await assert.rejects(ask([good.subarray(0, 60)]));
   await assert.rejects(ask([Buffer.from("HTTP/1.1 400 Bad Request\r\n\r\n")]));
   await assert.rejects(ask([Buffer.from([4, 0, 2, 0x7b, 0x7d])]), /no player count/);
+});
+
+const BUDDY = "22222222-2222-4222-8222-222222222222";
+const guests = (server: { files: Map<string, string> }) => JSON.parse(server.files.get("whitelist.json")!).map((g: any) => g.name);
+
+test("friends get into the worlds they were invited to, and out again", async () => {
+  const { app, fake, as, until, join } = await setupProxy();
+  const [alex, steve] = [await as("Alex", "1111"), await as("Steve", "2222")];
+  const one = (await alex("POST", "worlds", { name: "One", template: "survival" })).data.id;
+  const two = (await alex("POST", "worlds", { name: "Two", template: "survival" })).data.id;
+  const other = (await steve("POST", "worlds", { name: "Other", template: "survival" })).data.id;
+  for (const name of ["One", "Two", "Other"]) await until(alex, name, "awake");
+  const [s1, s2, s3] = [...fake.servers.values()] as [any, any, any];
+
+  const pal = (await alex("POST", "players", { name: " PAL " })).data;
+  assert.deepEqual(pal, { uuid: FRIEND, name: "Pal" });
+  assert.equal((await alex("POST", "friends", { ...pal, worlds: [other] })).status, 403, "not someone else's world");
+  assert.equal((await alex("POST", "friends", { ...pal, worlds: [] })).status, 400);
+  assert.equal((await alex("POST", "friends", { name: "buddy", uuid: FRIEND, worlds: "all" })).status, 409, "not a different player than was shown");
+  assert.equal((await alex("POST", "friends", { ...pal, worlds: [one] })).status, 200);
+  assert.equal((await alex("POST", "friends", { ...pal, worlds: "all" })).status, 409);
+  await app.worlds.updateGuests();
+  assert.deepEqual([guests(s1), guests(s2), guests(s3)], [["Pal"], [], []]);
+  assert.ok(s1.commands.includes("whitelist reload"));
+  assert.equal((await join("two.mc.example", FRIEND)).status, 403);
+
+  const { id } = (await alex("GET", "friends")).data.friends[0];
+  assert.equal((await steve("DELETE", `friends/${id}`)).status, 404, "not someone else's friend");
+  assert.equal((await alex("POST", `friends/${id}`, { worlds: "all" })).status, 200);
+  assert.equal((await join("two.mc.example", FRIEND)).status, 200);
+  assert.deepEqual([guests(s2), guests(s3)], [["Pal"], []], "told before they arrive");
+
+  const parent = await as("Parent", "9999");
+  assert.equal((await parent("GET", "friends")).data.friends[0].owner, "Alex");
+  assert.equal((await parent("DELETE", `friends/${id}`)).status, 200);
+  assert.equal((await join("one.mc.example", FRIEND)).status, 403);
+  await app.worlds.updateGuests();
+  assert.deepEqual([guests(s1), guests(s2)], [[], []]);
+  assert.ok(two);
+});
+
+test("the family can join every world with their own accounts", async () => {
+  const { app, fake, as, until, join } = await setupProxy();
+  const [alex, steve, parent] = [await as("Alex", "1111"), await as("Steve", "2222"), await as("Parent", "9999")];
+  await steve("POST", "worlds", { name: "Base", template: "survival" });
+  await until(steve, "Base", "awake");
+  const me = (await alex("POST", "players", { name: "alex_mc" })).data;
+  assert.equal((await alex("POST", "account", me)).status, 200);
+  assert.equal((await alex("GET", "me")).data.account.name, "Alex_mc");
+  assert.equal((await join("base.mc.example", me.uuid)).status, 200);
+  const { family } = (await parent("GET", "friends")).data;
+  assert.deepEqual(family.map((f: any) => [f.person, f.name]), [["Alex", "Alex_mc"]]);
+  assert.deepEqual((await steve("GET", "friends")).data.family, []);
+  assert.equal((await steve("DELETE", `account/${family[0].id}`)).status, 403);
+  assert.equal((await parent("DELETE", `account/${family[0].id}`)).status, 200);
+  await app.worlds.updateGuests();
+  assert.deepEqual(guests([...fake.servers.values()][0]!), []);
+});
+
+test("someone who was turned away is let in only by a parent", async () => {
+  const { db, as, until, join } = await setupProxy();
+  const [alex, steve, parent] = [await as("Alex", "1111"), await as("Steve", "2222"), await as("Parent", "9999")];
+  const { id } = (await alex("POST", "worlds", { name: "Base", template: "survival" })).data;
+  await until(alex, "Base", "awake");
+  for (let i = 0; i < 2; i++) await join("base.mc.example", BUDDY, "token", "Buddy");
+  await join("base.mc.example", STRANGER, "token", "<b>bad</b>");
+  await join("nowhere.mc.example", STRANGER, "token", "Nobody");
+  const { knocks } = (await alex("GET", "friends")).data;
+  assert.deepEqual(knocks.map((k: any) => [k.name, k.world, k.asked]), [["Buddy", "Base", false]]);
+  assert.equal((await alex("GET", "worlds")).data.waiting, 1);
+  assert.deepEqual((await steve("GET", "friends")).data.knocks, []);
+
+  const knock = `knocks/${id}/${BUDDY}`;
+  assert.equal((await steve("POST", `${knock}/ask`)).status, 404);
+  assert.equal((await alex("POST", `${knock}/allow`)).status, 403);
+  assert.equal((await join("base.mc.example", BUDDY, "token", "Buddy")).status, 403);
+  assert.equal((await alex("POST", `${knock}/ask`)).status, 200);
+  assert.equal((await alex("GET", "worlds")).data.waiting, 0);
+  // Strangers cannot push someone a kid asked about off the list.
+  for (let i = 0; i < 40; i++) await join("base.mc.example", `00000000-0000-4000-8000-0000000000${10 + i}`, "token", `Bot${i}`);
+  const waiting = (await parent("GET", "friends")).data.knocks;
+  assert.equal(waiting.length, 30);
+  assert.deepEqual([waiting[0].name, waiting[0].asked, waiting[0].owner], ["Buddy", true, "Alex"]);
+  assert.equal((await parent("POST", `${knock}/allow`)).status, 200);
+  assert.equal((await join("base.mc.example", BUDDY)).status, 200);
+  const after = (await alex("GET", "friends")).data;
+  assert.deepEqual([after.friends[0].name, after.friends[0].worlds], ["Buddy", [id]]);
+  assert.ok(!after.knocks.some((k: any) => k.name === "Buddy"));
+  assert.equal((await alex("POST", `knocks/${id}/${after.knocks[0].uuid}/dismiss`)).status, 200);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM knocks").get()!.n, 28);
+});
+
+test("names and skins come from Mojang and nowhere else", async () => {
+  const { app, as } = await setup();
+  const alex = await as("Alex", "1111");
+  assert.equal((await alex("POST", "players", { name: "nobody" })).status, 404);
+  assert.equal((await alex("POST", "players", { name: "../x" })).status, 400);
+  assert.equal((await alex("POST", "players", { name: "down" })).status, 502);
+  const url = `http://127.0.0.1:${app.port}/api/skins`;
+  assert.equal((await fetch(`${url}/${FRIEND}`)).status, 401);
+  assert.deepEqual(await new Players(fakeMojang).skin(FRIEND), PNG);
+  assert.equal(await new Players(fakeMojang).skin(BUDDY), null, "a skin hosted elsewhere is not fetched");
+  assert.equal((await alex("GET", `skins/${BUDDY}`)).status, 404);
 });
 
 test("text helpers", () => {

@@ -3,14 +3,17 @@ import { Auth } from "./auth.ts";
 import type { Config } from "./config.ts";
 import type { Db } from "./db.ts";
 import { Pelican } from "./pelican.ts";
+import { Friends } from "./friends.ts";
+import { Players } from "./players.ts";
 import { makeServer } from "./server.ts";
 import { Worlds } from "./worlds.ts";
 
 /** Put the parts together and listen. Used by the real service, the demo and the tests. */
-export async function startApp(db: Db, config: Config, port: number, host?: string) {
+export async function startApp(db: Db, config: Config, port: number, host?: string, players = new Players()) {
   const auth = new Auth(db);
   const worlds = new Worlds(db, new Pelican(config), config);
-  const server = makeServer(auth, worlds, config.proxy?.token);
+  const friends = new Friends(db, players, () => void worlds.updateGuests());
+  const server = makeServer(auth, worlds, friends, players, config.proxy?.token);
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(port, host, resolve);
@@ -19,7 +22,7 @@ export async function startApp(db: Db, config: Config, port: number, host?: stri
   const timer = setInterval(() => {
     if (worlds.hasPending()) void worlds.refresh();
   }, 5_000);
-  const idleTimer = setInterval(() => void worlds.sleepIdle(), 60_000);
+  const idleTimer = setInterval(() => void worlds.sleepIdle().then(() => worlds.updateGuests()), 60_000);
   return {
     auth,
     worlds,

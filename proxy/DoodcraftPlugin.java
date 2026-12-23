@@ -29,7 +29,7 @@ import net.kyori.adventure.text.Component;
 import org.slf4j.Logger;
 
 /**
- * Asks doodcraft about every player once Microsoft has confirmed who they are. Doodcraft checks the world's whitelist
+ * Asks doodcraft about every player once Microsoft has confirmed who they are. Doodcraft checks the world's guest list
  * and wakes it; this holds the player at "Logging in" until the world answers. Anything going wrong refuses the player.
  */
 public final class DoodcraftPlugin {
@@ -87,6 +87,7 @@ public final class DoodcraftPlugin {
     JsonObject question = new JsonObject();
     question.addProperty("host", player.getVirtualHost().map(InetSocketAddress::getHostString).orElse(""));
     question.addProperty("uuid", player.getUniqueId().toString());
+    question.addProperty("name", player.getUsername());
     var response = http.send(
         HttpRequest.newBuilder(joinUrl)
             .timeout(Duration.ofSeconds(15))

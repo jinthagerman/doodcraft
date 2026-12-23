@@ -5,6 +5,9 @@ A web page where kids create and run their own Minecraft worlds. It sits in fron
 
 - **Kids** pick Survival or Creative, name the world and press Create. They can wake any world, and stop or restart their own.
 - **Parents** can stop or restart every world. Deleting a world is only possible in Pelican.
+- **Friends** are added by Minecraft name, for one world or all of a kid's worlds. Their skin is shown to check it's the
+  right person. Someone who tried to join without an invitation shows up on the page, and only a parent can let them in.
+- **Family members** add their own Minecraft account once and can then join every world.
 - **Limits** cap how many worlds each kid has and how much memory all awake worlds use together.
 - **Empty worlds** go to sleep after 15 minutes. `IDLE_MINUTES` changes that. If a world can't say how many people are
   playing, it is left alone.
@@ -39,13 +42,13 @@ worlds' ports to the internet.
 
 Optional. `proxy/` holds a small plugin for a [Velocity](https://papermc.io/software/velocity) proxy, so players join
 `<world>.<JOIN_DOMAIN>` on one port. Once Microsoft has confirmed who a player is, the plugin asks doodcraft, which checks
-the world's own whitelist, wakes the world if it sleeps, and says where it is. The player waits at "Logging in" meanwhile.
-Anyone who isn't on the whitelist is refused and wakes nothing. If doodcraft can't be reached, nobody gets in.
+the world's guest list, wakes the world if it sleeps, and says where it is. The player waits at "Logging in" meanwhile.
+Anyone who isn't on it is refused and wakes nothing. If doodcraft can't be reached, nobody gets in.
 
 Set `JOIN_DOMAIN`, `PROXY_TOKEN` and `VELOCITY_SECRET`. Each world is switched over the next time it starts, and from then
 on only accepts players from the proxy. `dev/velocity-vm.sh` shows how to build the plugin and run Velocity with it.
 
-Until the page can edit whitelists, use `whitelist add <name>` in a world's Pelican console.
+Doodcraft writes each world's whitelist itself, so changes made with Minecraft's `/whitelist` command are lost.
 
 ## Test against a real Pelican
 
@@ -59,5 +62,5 @@ and `limactl delete --force pelican` removes it with every world in it.
 
 ## Development
 
-`npm test` runs everything against the pretend Pelican in `src/fake-pelican.ts`. `npm install` is only needed for
+Names and skins are looked up at Mojang. `npm test` runs everything against the pretend Pelican in `src/fake-pelican.ts`. `npm install` is only needed for
 `npm run typecheck`. New kinds of world go in `src/templates.ts`.

@@ -15,6 +15,7 @@ interface FakeServer {
   port: number;
   state: string;
   files: Map<string, string>;
+  commands: string[];
   environment: Record<string, string>;
   timer?: NodeJS.Timeout;
 }
@@ -77,7 +78,7 @@ export async function startFakePelican(options: FakeOptions) {
     if (port > (to ?? from)) throw new Refusal(400, "No allocations satisfying the requirements were found.");
     const server: FakeServer = {
       id: nextId++, uuid: randomUUID(), external_id: body.external_id ?? null, name: body.name, status: "installing",
-      port, state: "offline", files: new Map(), environment: body.environment,
+      port, state: "offline", files: new Map(), commands: [], environment: body.environment,
     };
     servers.set(server.id, server);
     later(server, installMs, () => {
@@ -141,6 +142,10 @@ export async function startFakePelican(options: FakeOptions) {
           return { object: "stats", attributes: { current_state: server.state, is_suspended: false, resources: {} } };
         case "POST power":
           return power(server, JSON.parse(text).signal);
+        case "POST command":
+          if (server.state !== "running") throw new Refusal(502, "Server must be online in order to send commands.");
+          server.commands.push(JSON.parse(text).command);
+          return undefined;
         case "GET files/list":
           return { object: "list", data: list(server, url.searchParams.get("directory") ?? "/") };
         case "GET files/contents":

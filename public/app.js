@@ -102,16 +102,38 @@ function showPin(person) {
   pin.focus();
 }
 
+// ---- the bar at the top ----
+
+function header(me, page) {
+  const tab = (id, label, show) =>
+    el("button", { "aria-current": page === id ? "page" : "false", onclick: (e) => press(e.currentTarget, show) }, label);
+  const friends = tab("friends", "Friends", showFriends);
+  const bar = el("div", {},
+    el("div", { className: "row between" },
+      el("h1", { textContent: "Doodcraft" }),
+      el("button", {
+        textContent: `Not ${me.name}?`,
+        onclick: (e) => press(e.currentTarget, async () => {
+          await api("POST", "logout");
+          await showPeople();
+        }),
+      })),
+    el("nav", { className: "row" }, tab("worlds", "Worlds", showHome), friends));
+  return { bar, setWaiting: (n) => (friends.textContent = n ? `Friends (${n} waiting)` : "Friends") };
+}
+
 // ---- worlds ----
 
 async function showHome() {
   const me = await api("GET", "me");
+  const { bar, setWaiting } = header(me, "worlds");
   const list = el("div");
   const offline = el("p", { className: "card failed", hidden: true, textContent: "Can't reach the server computer. Worlds may be out of date." });
   const cards = new Map();
 
   const load = async () => {
-    const { worlds, reachable } = await api("GET", "worlds");
+    const { worlds, reachable, waiting } = await api("GET", "worlds");
+    setWaiting(waiting);
     offline.hidden = reachable;
     for (const [id, card] of cards) {
       if (!worlds.some((w) => w.id === id)) {
@@ -137,19 +159,14 @@ async function showHome() {
   };
   const empty = el("p", { className: "soft", textContent: "No worlds yet. Make the first one below!", hidden: true });
 
-  app.replaceChildren(
-    el("div", { className: "row between" },
-      el("h1", { textContent: "Doodcraft" }),
-      el("button", {
-        textContent: `Not ${me.name}?`,
-        onclick: (e) => press(e.currentTarget, async () => {
-          await api("POST", "logout");
-          await showPeople();
-        }),
-      })),
+  app.replaceChildren(...[
+    bar,
+    me.account ? null : el("section", { className: "card", style: "margin-top: 20px" },
+      el("p", { textContent: "Worlds only let in people they know. Add your Minecraft name so you can join." }),
+      el("button", { className: "main", textContent: "Add my Minecraft name", onclick: (e) => press(e.currentTarget, showFriends) })),
     el("h2", { textContent: "Worlds" }), offline, list, empty,
     el("h2", { textContent: "Make a new world" }), createForm(me.templates, load),
-  );
+  ].filter(Boolean));
   clearInterval(poll);
   poll = setInterval(() => {
     if (!document.hidden) load().catch(() => (offline.hidden = false));
@@ -179,6 +196,153 @@ function worldCard(world, reload) {
       ? el("p", {}, "Join in Minecraft: ", el("code", { textContent: world.address })) : null,
     buttons.length ? el("div", { className: "row", style: "margin-top: 12px" }, ...buttons) : null,
   );
+}
+
+// ---- friends ----
+
+/** The front of a player's head, cut out of their skin. */
+function face(player) {
+  const node = el("span", { className: "face", "aria-hidden": "true", textContent: player.name[0] });
+  const skin = new Image();
+  skin.onload = () => {
+    const canvas = el("canvas", { width: 8, height: 8 });
+    const draw = canvas.getContext("2d", { willReadFrequently: true });
+    // The hat goes on top of the head. Old skins have a solid block there when there is no hat.
+    draw.drawImage(skin, 40, 8, 8, 8, 0, 0, 8, 8);
+    const solid = draw.getImageData(0, 0, 8, 8).data.every((value, i) => i % 4 !== 3 || value === 255);
+    if (solid && skin.height === 32) draw.clearRect(0, 0, 8, 8);
+    draw.globalCompositeOperation = "destination-over";
+    draw.drawImage(skin, 8, 8, 8, 8, 0, 0, 8, 8);
+    node.replaceChildren(canvas);
+  };
+  skin.src = `/api/skins/${player.uuid}`;
+  return node;
+}
+
+const person = (player, ...more) => el("div", { className: "row" }, face(player), el("div", {}, el("h3", { textContent: player.name }), ...more));
+
+/** A button that has to be pressed twice. */
+function sureButton(label, sure, task) {
+  let armed;
+  return el("button", {
+    textContent: label,
+    onclick: (e) => {
+      const button = e.currentTarget;
+      if (armed) return press(button, task);
+      armed = true;
+      button.textContent = sure;
+      setTimeout(() => ((armed = false), (button.textContent = label)), 4000);
+    },
+  });
+}
+
+/** Pick all worlds or some. value() is what the API wants. */
+function worldPicker(choices, now) {
+  const box = (label, checked, onchange) => {
+    const input = el("input", { type: "checkbox", checked, onchange });
+    return { input, node: el("label", { className: "check" }, input, label) };
+  };
+  const some = choices.map((w) => ({ id: w.id, ...box(w.name, now !== "all" && now.includes(w.id), () => (all.input.checked = false)) }));
+  const all = box("All my worlds, and new ones too", now === "all", () => {
+    if (all.input.checked) for (const s of some) s.input.checked = false;
+  });
+  return {
+    node: el("fieldset", {}, el("legend", { textContent: "Which worlds can they join?" }), all.node, ...some.map((s) => s.node)),
+    value: () => (all.input.checked ? "all" : some.filter((s) => s.input.checked).map((s) => s.id)),
+  };
+}
+
+/** Type a name, see who it is, then confirm. */
+function findPlayer(label, confirm) {
+  const id = `find-${label.length}`;
+  const name = el("input", { id, maxLength: 16, required: true, autocomplete: "off", autocapitalize: "off", spellcheck: false });
+  const go = el("button", { textContent: "Find" });
+  const found = el("div");
+  return el("div", {},
+    el("form", {
+      onsubmit: (e) => {
+        e.preventDefault();
+        found.replaceChildren();
+        press(go, async () => {
+          const player = await api("POST", "players", { name: name.value });
+          found.replaceChildren(confirm(player));
+          found.querySelector("button, input")?.focus();
+        });
+      },
+    }, el("label", { htmlFor: id, textContent: label }), el("div", { className: "row" }, name, go)),
+    found);
+}
+
+async function showFriends() {
+  const [me, data] = await Promise.all([api("GET", "me"), api("GET", "friends")]);
+  const parent = me.role === "parent";
+  const { bar, setWaiting } = header(me, "friends");
+  clearInterval(poll);
+  /** Do something, then show the page again. */
+  const then = (method, path, body, message) => async () => {
+    await api(method, path, body?.());
+    await showFriends();
+    if (message) say(message);
+  };
+  const button = (label, main, task) => el("button", { textContent: label, className: main ? "main" : "", onclick: (e) => press(e.currentTarget, task) });
+
+  const knocks = data.knocks.map((k) => {
+    const path = `knocks/${k.worldId}/${k.uuid}`;
+    const where = `wants to join ${k.world}${parent ? `, ${k.owner}'s world` : ""}`;
+    return el("section", { className: "card" },
+      person(k,
+        el("p", { className: "soft", textContent: where }),
+        k.asked ? el("p", { textContent: parent ? `${k.owner} asked you to let them in.` : "Waiting for a parent to say yes." }) : null),
+      el("div", { className: "row", style: "margin-top: 12px" },
+        ...(parent ? [button("Let them in", true, then("POST", `${path}/allow`, null, `${k.name} can join ${k.world} now.`))]
+          : k.asked ? [] : [button("Ask a parent", true, then("POST", `${path}/ask`))]),
+        button("Ignore", false, then("POST", `${path}/dismiss`))));
+  });
+
+  const friends = data.friends.map((f) => {
+    const names = f.worlds === "all" ? "All worlds" : f.choices.filter((c) => f.worlds.includes(c.id)).map((c) => c.name).join(", ") || "No worlds";
+    const edit = el("div");
+    return el("section", { className: "card" },
+      person(f, el("p", { className: "soft", textContent: parent ? `${f.owner}'s friend · ${names}` : names })),
+      el("div", { className: "row", style: "margin-top: 12px" },
+        button("Change worlds", false, async () => {
+          if (edit.firstChild) return edit.replaceChildren();
+          const picker = worldPicker(f.choices, f.worlds);
+          edit.replaceChildren(picker.node, button("Save", true, then("POST", `friends/${f.id}`, () => ({ worlds: picker.value() }), "Saved.")));
+        }),
+        sureButton("Remove", "Really remove?", then("DELETE", `friends/${f.id}`, null, `${f.name} can't join any more.`))),
+      edit);
+  });
+
+  const addFriend = findPlayer("Your friend's Minecraft name", (player) => {
+    const picker = worldPicker(data.choices, "all");
+    return el("section", { className: "card", style: "margin-top: 16px" },
+      person(player, el("p", { className: "soft", textContent: "Is this your friend?" })),
+      picker.node,
+      button("Yes, add them", true, then("POST", "friends", () => ({ ...player, worlds: picker.value() }), `${player.name} is on your list!`)));
+  });
+  const setAccount = findPlayer(data.account ? "Use a different account" : "Your Minecraft name", (player) =>
+    el("section", { className: "card", style: "margin-top: 16px" },
+      person(player), el("div", { style: "margin-top: 12px" }, button("Yes, that's me", true, then("POST", "account", () => player, `Hi ${player.name}!`)))));
+
+  app.replaceChildren(...[
+    bar,
+    ...(knocks.length ? [el("h2", { textContent: "Tried to join" }), ...knocks] : []),
+    el("h2", { textContent: parent ? "Everyone's friends" : "Your friends" }),
+    ...friends,
+    friends.length ? null : el("p", { className: "soft", textContent: "Nobody yet." }),
+    el("h2", { textContent: "Add a friend" }), addFriend,
+    el("h2", { textContent: "You in Minecraft" }),
+    data.account ? el("section", { className: "card" }, person(data.account, el("p", { className: "soft", textContent: "You can join every world." }))) : null,
+    setAccount,
+    ...(data.family.length ? [
+      el("h2", { textContent: "The family's accounts" }),
+      ...data.family.map((f) => el("section", { className: "card row between" },
+        person(f, el("p", { className: "soft", textContent: `${f.person} · can join every world` })),
+        sureButton("Remove", "Really remove?", then("DELETE", `account/${f.id}`)))),
+    ] : []),
+  ].filter(Boolean));
+  setWaiting(parent ? knocks.length : data.knocks.filter((k) => !k.asked).length);
 }
 
 function createForm(templates, reload) {
