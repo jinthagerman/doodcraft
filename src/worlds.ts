@@ -2,7 +2,7 @@ import type { Config } from "./config.ts";
 import type { Db, User, World } from "./db.ts";
 import { UserError } from "./errors.ts";
 import { type Pelican, PelicanError, type Server, type Signal } from "./pelican.ts";
-import { escapeProperty, findTemplate, mergeProperties } from "./templates.ts";
+import { acceptVelocity, escapeProperty, findTemplate, mergeProperties } from "./templates.ts";
 
 export type Status = "building" | "asleep" | "waking" | "awake" | "stopping" | "failed" | "missing" | "unknown";
 
@@ -20,12 +20,21 @@ export interface WorldView {
 interface Seen {
   status: Status;
   address: string | null;
+  /** Where the proxy finds it. */
+  backend?: Backend;
+}
+export interface Backend {
+  host: string;
+  port: number;
 }
 
 const FRESH_MS = 8_000;
 // Pelican may repeat an old state for 20 seconds after a power action.
 const SETTLE_MS = 30_000;
 const GIVE_UP_MS = 120_000;
+// Long enough that strangers knocking cannot use up Pelican's request limit.
+const WHITELIST_MS = 10_000;
+const PAPER_CONFIG = "config/paper-global.yml";
 // Names that will be needed for other things under the same domain.
 const RESERVED = new Set(["www", "mc", "play", "lobby", "panel", "admin", "api", "proxy"]);
 
@@ -68,6 +77,7 @@ export class Worlds {
   private seen = new Map<number, Seen>();
   private settling = new Map<number, { signal: Signal; until: number }>();
   private inFlight = new Set<number>();
+  private whitelists = new Map<number, { at: number; uuids: Promise<Set<string>> }>();
   private refreshedAt = 0;
   private refreshing?: Promise<void>;
   private queue: Promise<unknown> = Promise.resolve();
@@ -201,7 +211,7 @@ export class Worlds {
         throw new UserError("Too many worlds are awake. Put another one to sleep first.", 409);
       }
       try {
-        await this.signal(world, signal);
+        await (signal === "start" ? this.start(world) : this.signal(world, signal));
       } catch (e) {
         console.error(`${signal} ${world.slug}:`, (e as Error).message);
         throw new UserError("The server computer didn't answer. Try again in a moment.", 502);
@@ -210,12 +220,87 @@ export class Worlds {
     });
   }
 
+  /**
+   * A player whose Microsoft sign-in the proxy has checked wants to join `host`. Wakes the world and says where it is,
+   * or throws a UserError to show the player. Nothing may be woken before the whitelist has been checked.
+   */
+  async join(host: string, uuid: string): Promise<Backend & { name: string; title: string }> {
+    // The same answer for a wrong name and a missing invitation, so strangers cannot find out which worlds exist.
+    const refused = new UserError("You're not on the list for this world, or its name is wrong. Ask whoever invited you.", 403);
+    const suffix = `.${this.config.proxy!.domain}`;
+    host = host.toLowerCase().replace(/\.$/, "");
+    if (!host.endsWith(suffix)) throw refused;
+    const slug = host.slice(0, -suffix.length);
+    const world = this.all().find((w) => w.slug === slug && w.phase === "ready");
+    if (!world) throw refused;
+    let allowed: Set<string>;
+    try {
+      allowed = await this.whitelist(world);
+    } catch (e) {
+      console.error(`whitelist of ${slug}:`, (e as Error).message);
+      throw new UserError("Can't reach the server computer right now. Try again later.", 502);
+    }
+    if (!allowed.has(uuid.toLowerCase())) throw refused;
+
+    return this.exclusive(async () => {
+      await this.refresh();
+      const status = this.status(world);
+      const backend = this.seen.get(world.id)?.backend;
+      if (status === "stopping") throw new UserError(`${world.name} is just going to sleep. Try again in a few seconds.`, 409);
+      if (!backend || !["asleep", "waking", "awake"].includes(status)) {
+        throw new UserError(`${world.name} isn't working right now. Ask a parent to check it.`, 502);
+      }
+      if (status === "asleep") {
+        if (!this.fits(world)) throw new UserError("Too many worlds are awake. Put another one to sleep first.", 409);
+        try {
+          await this.start(world);
+        } catch (e) {
+          console.error(`waking ${slug}:`, (e as Error).message);
+          throw new UserError(`${world.name} didn't wake up. Try again in a moment.`, 502);
+        }
+      }
+      return { ...backend, name: world.slug, title: world.name };
+    });
+  }
+
+  /** The ids of everyone on a world's own whitelist, which can be read while it sleeps. */
+  private whitelist(world: World): Promise<Set<string>> {
+    const known = this.whitelists.get(world.id);
+    if (known && this.now() - known.at < WHITELIST_MS) return known.uuids;
+    const uuids = this.pelican.readFile(world.pelican_uuid!, "whitelist.json").then((text) => {
+      const entries = JSON.parse(text || "[]") as { uuid: string }[];
+      return new Set(entries.map((e) => e.uuid.toLowerCase()));
+    });
+    this.whitelists.set(world.id, { at: this.now(), uuids });
+    uuids.catch(() => this.whitelists.delete(world.id)); // ask again next time
+    return uuids;
+  }
+
   /** Take a world whose server is already gone off the list. */
   async remove(user: User, id: number) {
     const world = this.get(id);
     if (user.role !== "parent" && user.id !== world.owner_id) throw new UserError(`Only ${world.owner} or a parent can do that.`, 403);
     if (!this.isGone(world)) throw new UserError("Delete this world's server in Pelican first.", 409);
     this.db.prepare("DELETE FROM worlds WHERE id = ?").run(id);
+  }
+
+  private async start(world: World) {
+    if (this.config.proxy) await this.joinProxy(world, this.config.proxy.secret);
+    await this.signal(world, "start");
+  }
+
+  /** Done before every start, so worlds made before there was a proxy, or with an older secret, keep working. */
+  private async joinProxy(world: World, secret: string) {
+    const change = async (file: string, edit: (text: string) => string) => {
+      const old = await this.pelican.readFile(world.pelican_uuid!, file);
+      const text = edit(old);
+      if (text !== old) await this.pelican.writeFile(world.pelican_uuid!, file, text);
+    };
+    // In this order: without its own sign-in check, the world must already refuse everyone but the proxy.
+    await change(PAPER_CONFIG, (text) => acceptVelocity(text, secret));
+    await change("server.properties", (text) =>
+      mergeProperties(text, { "online-mode": "false", "white-list": "true", "enforce-whitelist": "true" }),
+    );
   }
 
   private async signal(world: World, signal: Signal) {
@@ -298,7 +383,7 @@ export class Worlds {
     }
     const server = servers.get(world.pelican_id);
     if (!server) return this.setPhase(world, "missing");
-    const address = this.address(server);
+    const { address, backend } = this.address(world, server);
 
     if (server.status !== null) {
       if (world.phase === "installing" && server.status === "install_failed") this.setPhase(world, "failed");
@@ -308,15 +393,15 @@ export class Worlds {
     if (world.phase === "installing") {
       await this.configure(world);
       this.setPhase(world, "ready");
-      this.seen.set(world.id, { status: "asleep", address });
+      this.seen.set(world.id, { status: "asleep", address, backend });
       // If this fails the world is simply asleep, and can be started by hand.
-      if (this.fits(world)) await this.signal(world, "start");
+      if (this.fits(world)) await this.start(world);
       return;
     }
     // A server that was reinstalled or restored in Pelican is usable again.
     if (world.phase !== "ready") this.setPhase(world, "ready");
     const state = await this.pelican.state(world.pelican_uuid!);
-    this.seen.set(world.id, { status: FROM_PELICAN[state] ?? "unknown", address });
+    this.seen.set(world.id, { status: FROM_PELICAN[state] ?? "unknown", address, backend });
   }
 
   private async configure(world: World) {
@@ -327,10 +412,18 @@ export class Worlds {
     await this.pelican.writeFile(uuid, "eula.txt", "eula=true\n");
   }
 
-  private address(server: Server): string | null {
+  private address(world: World, server: Server): Omit<Seen, "status"> {
     const mine = server.relationships?.allocations?.data.find((a) => a.attributes.id === server.allocation)?.attributes;
-    if (!mine) return null;
-    const host = mine.alias || (["0.0.0.0", "::"].includes(mine.ip) ? this.config.joinHost : mine.ip);
-    return host ? `${host}:${mine.port}` : null;
+    if (!mine) return { address: null };
+    const { proxy, joinHost } = this.config;
+    const everywhere = ["0.0.0.0", "::"].includes(mine.ip);
+    if (proxy) {
+      return {
+        address: `${world.slug}.${proxy.domain}`,
+        backend: { host: everywhere ? proxy.worldHost : mine.ip, port: mine.port },
+      };
+    }
+    const host = mine.alias || (everywhere ? joinHost : mine.ip);
+    return { address: host ? `${host}:${mine.port}` : null };
   }
 }

@@ -30,8 +30,21 @@ This runs the real app against a pretend Pelican. No Minecraft runs, and nothing
 
 Run the `user` command again to change someone's PIN.
 
-**Keep it on the home network for now.** Worlds have no friend list yet, so anyone who can reach one can join. The page
-uses plain HTTP and short PINs. Do not forward its port, Pelican's or the worlds' ports to the internet.
+**Keep it on the home network for now.** The page uses plain HTTP and short PINs. Never forward its port, Pelican's or the
+worlds' ports to the internet.
+
+## Join by name and wake on connect
+
+Optional. `proxy/` holds a small plugin for a [Velocity](https://papermc.io/software/velocity) proxy, so players join
+`<world>.<JOIN_DOMAIN>` on one port. Once Microsoft has confirmed who a player is, the plugin asks doodcraft, which checks
+the world's own whitelist, wakes the world if it sleeps, and says where it is. The player waits at "Logging in" meanwhile.
+Anyone who isn't on the whitelist is refused and wakes nothing. If doodcraft can't be reached, nobody gets in.
+
+Set `JOIN_DOMAIN`, `PROXY_TOKEN` and `VELOCITY_SECRET`. Each world is switched over the next time it starts, and from then
+on only accepts players from the proxy. `dev/velocity-vm.sh` shows how to build the plugin and run Velocity with it.
+
+Until the page can edit whitelists, use `whitelist add <name>` in a world's Pelican console. Worlds don't go to sleep by
+themselves yet.
 
 ## Test against a real Pelican
 
@@ -40,7 +53,7 @@ On a Mac with [Lima](https://lima-vm.io) (`brew install lima`):
     ./dev/pelican-vm.sh
 
 This sets up Pelican and Wings in a throwaway Linux VM and writes the keys to `.env`. Worlds are reachable from this Mac
-only. Then set `ACCEPT_MINECRAFT_EULA`, add someone and run `npm start` as above. `limactl stop pelican` frees its memory,
+only. Then set `ACCEPT_MINECRAFT_EULA`, add someone and run `npm start` as above. `./dev/velocity-vm.sh` adds the proxy. `limactl stop pelican` frees its memory,
 and `limactl delete --force pelican` removes it with every world in it.
 
 ## Development

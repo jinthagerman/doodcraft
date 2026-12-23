@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { type Auth, SESSION_SECONDS } from "./auth.ts";
@@ -35,12 +36,21 @@ async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> 
   throw new UserError("Expected JSON.");
 }
 
-export function makeServer(auth: Auth, worlds: Worlds) {
+const digest = (text: string) => createHash("sha256").update(text).digest();
+
+export function makeServer(auth: Auth, worlds: Worlds, proxyToken?: string) {
   const setCookie = (res: ServerResponse, token: string, seconds: number) =>
     res.setHeader("Set-Cookie", `${COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${seconds}`);
 
   async function api(req: IncomingMessage, res: ServerResponse, path: string): Promise<unknown> {
     const route = `${req.method} ${path}`;
+    if (route === "POST /api/proxy/join" && proxyToken) {
+      if (!timingSafeEqual(digest(req.headers.authorization ?? ""), digest(`Bearer ${proxyToken}`))) {
+        throw new UserError("Wrong proxy token.", 401);
+      }
+      const { host, uuid } = await readBody(req);
+      return worlds.join(String(host ?? ""), String(uuid ?? ""));
+    }
     const body = req.method === "GET" ? {} : await readBody(req);
 
     if (route === "GET /api/people") return auth.users().map(({ id, name }) => ({ id, name }));

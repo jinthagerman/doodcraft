@@ -102,6 +102,12 @@ export async function startFakePelican(options: FakeOptions) {
     } else throw new Refusal(422, "The selected signal is invalid.");
   }
 
+  function list(server: FakeServer, directory: string) {
+    const inside = [...server.files.keys()].map((f) => `/${f}`).filter((f) => f.startsWith(directory));
+    const names = new Set(inside.map((f) => f.slice(directory.length).split("/")[0]!));
+    return [...names].map((name) => ({ object: "file_object", attributes: { name } }));
+  }
+
   function handle(method: string, url: URL, auth: string | undefined, text: string): unknown {
     const route = `${method} ${url.pathname}`;
     const isApp = url.pathname.startsWith("/api/application/");
@@ -136,7 +142,7 @@ export async function startFakePelican(options: FakeOptions) {
         case "POST power":
           return power(server, JSON.parse(text).signal);
         case "GET files/list":
-          return { object: "list", data: [...server.files.keys()].map((name) => ({ object: "file_object", attributes: { name } })) };
+          return { object: "list", data: list(server, url.searchParams.get("directory") ?? "/") };
         case "GET files/contents":
           if (!server.files.has(file)) throw new Refusal(500, "An unexpected error was encountered.");
           return server.files.get(file);

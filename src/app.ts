@@ -10,7 +10,7 @@ import { Worlds } from "./worlds.ts";
 export async function startApp(db: Db, config: Config, port: number, host?: string) {
   const auth = new Auth(db);
   const worlds = new Worlds(db, new Pelican(config), config);
-  const server = makeServer(auth, worlds);
+  const server = makeServer(auth, worlds, config.proxy?.token);
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(port, host, resolve);

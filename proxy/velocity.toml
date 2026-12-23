@@ -1,0 +1,15 @@
+# Velocity settings for doodcraft. Anything not set here keeps Velocity's default.
+config-version = "2.9"
+bind = "0.0.0.0:25565"
+motd = "<#09add3>Join to wake your world"
+show-max-players = 20
+# Microsoft confirms who every player is. Whitelists mean nothing without this.
+online-mode = true
+player-info-forwarding-mode = "modern"
+forwarding-secret-file = "forwarding.secret"
+
+# None: the doodcraft plugin adds worlds as people join them.
+[servers]
+try = []
+
+[forced-hosts]

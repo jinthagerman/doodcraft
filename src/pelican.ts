@@ -131,12 +131,17 @@ export class Pelican {
     await this.request("POST", `/api/client/servers/${uuid}/power`, { signal });
   }
 
-  /** A top-level file's text, or "" if it does not exist. */
+  /** A file's text, or "" if it does not exist. */
   async readFile(uuid: string, file: string): Promise<string> {
-    // Asking for a missing file gives an unclear error, so look at the folder first.
+    // Asking for a missing file gives an unclear error, so look for each part of its path first.
     const base = `/api/client/servers/${uuid}/files`;
-    const folder = await this.json<{ data: Item<{ name: string }>[] }>("GET", `${base}/list?directory=%2F`);
-    if (!folder.data.some((f) => f.attributes.name === file)) return "";
+    let directory = "/";
+    for (const part of file.split("/")) {
+      const path = `${base}/list?directory=${encodeURIComponent(directory)}`;
+      const folder = await this.json<{ data: Item<{ name: string }>[] }>("GET", path);
+      if (!folder.data.some((f) => f.attributes.name === part)) return "";
+      directory += `${part}/`;
+    }
     return await (await this.request("GET", `${base}/contents?file=${encodeURIComponent(file)}`)).text();
   }
 

@@ -45,6 +45,20 @@ export function mergeProperties(text: string, values: Record<string, string>): s
   return out.join("\n") + "\n";
 }
 
+/** Make Paper's config/paper-global.yml accept players from our Velocity proxy, and only from there. */
+export function acceptVelocity(text: string, secret: string): string {
+  const values = { enabled: "true", "online-mode": "true", secret: JSON.stringify(secret) };
+  const lines = Object.entries(values).map(([key, value]) => `    ${key}: ${value}\n`);
+  // Paper fills in everything else when it starts.
+  if (!text.trim()) return `proxies:\n  velocity:\n${lines.join("")}`;
+  const block = /^proxies:[^\S\n]*\n(?:(?:[ #].*)?\n)*?  velocity:[^\S\n]*\n((?:(?:    .*)?\n)*)/m.exec(text.replace(/\r\n/g, "\n") + "\n");
+  if (!block) throw new Error("paper-global.yml has no proxies.velocity section");
+  const start = block.index + block[0].length - block[1]!.length;
+  const rest = block[1]!.replace(/^    (enabled|online-mode|secret):.*\n/gm, "");
+  const whole = text.replace(/\r\n/g, "\n");
+  return whole.slice(0, start) + lines.join("") + rest + whole.slice(start + block[1]!.length);
+}
+
 /** server.properties is Latin-1 with escapes; plain ASCII is safe everywhere. */
 export const escapeProperty = (text: string) =>
   text

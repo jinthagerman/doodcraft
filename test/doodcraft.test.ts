@@ -5,7 +5,7 @@ import { Auth } from "../src/auth.ts";
 import { loadConfig } from "../src/config.ts";
 import { openDb } from "../src/db.ts";
 import { type FakeOptions, startFakePelican } from "../src/fake-pelican.ts";
-import { escapeProperty, mergeProperties } from "../src/templates.ts";
+import { acceptVelocity, escapeProperty, mergeProperties } from "../src/templates.ts";
 import { slugify } from "../src/worlds.ts";
 
 const cleanup: (() => void)[] = [];
@@ -176,6 +176,99 @@ test("wrong PINs lock the account for a while, and a new PIN signs everyone out"
   assert.equal(auth.session(token)?.name, "Alex");
   auth.saveUser("alex", "kid", "3333");
   assert.equal(auth.session(token), undefined);
+});
+
+const PROXY = { JOIN_DOMAIN: "mc.example", PROXY_TOKEN: "token", VELOCITY_SECRET: "secret" };
+const FRIEND = "d2530e8d-249f-4e29-8a35-0d0bde0cb812";
+const STRANGER = "00000000-0000-4000-8000-000000000000";
+
+async function setupProxy(env: NodeJS.ProcessEnv = {}, timing: Partial<FakeOptions> = {}) {
+  const all = await setup({ ...PROXY, ...env }, timing);
+  const join = async (host: string, uuid: string, token = "token") => {
+    const r = await fetch(`http://127.0.0.1:${all.app.port}/api/proxy/join`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ host, uuid }),
+    });
+    return { status: r.status, data: (await r.json()) as any };
+  };
+  const invite = (name: string) =>
+    [...all.fake.servers.values()].find((s) => s.name === name)!.files.set("whitelist.json", JSON.stringify([{ uuid: FRIEND, name: "Pal" }]));
+  return { ...all, join, invite };
+}
+
+test("joining wakes a world for someone on its whitelist and for nobody else", async () => {
+  const { fake, as, until, join, invite } = await setupProxy();
+  const alex = await as("Alex", "1111");
+  const { id } = (await alex("POST", "worlds", { name: "Sky Base", template: "survival" })).data;
+  assert.equal((await until(alex, "Sky Base", "awake")).address, "sky-base.mc.example");
+  invite("Sky Base");
+  await alex("POST", `worlds/${id}/stop`);
+  await until(alex, "Sky Base", "asleep");
+
+  const powered: string[] = [];
+  fake.beforeReply = (route) => void (route.endsWith("/power") && powered.push(route));
+  const refused = await join("sky-base.mc.example", STRANGER);
+  assert.equal(refused.status, 403);
+  assert.deepEqual(await join("no-such-world.mc.example", FRIEND), refused, "strangers cannot tell which worlds exist");
+  assert.equal((await join("sky-base.elsewhere", FRIEND)).status, 403);
+  assert.equal((await join("sky-base.mc.example", FRIEND, "wrong")).status, 401);
+  assert.equal(powered.length, 0);
+  assert.equal([...fake.servers.values()][0]!.state, "offline");
+
+  const [first, second] = await Promise.all([join("Sky-Base.mc.example.", FRIEND), join("sky-base.mc.example", FRIEND.toUpperCase())]);
+  assert.deepEqual(first.data, { host: "127.0.0.1", port: 25570, name: "sky-base", title: "Sky Base" });
+  assert.deepEqual(second, first);
+  assert.equal(powered.length, 1, "two friends at once start it once");
+  await until(alex, "Sky Base", "awake");
+});
+
+test("waking by joining respects the memory limit, and an unreadable whitelist lets nobody in", async () => {
+  const { fake, as, until, join, invite } = await setupProxy({ MAX_AWAKE_MEMORY_MB: "4096" });
+  const alex = await as("Alex", "1111");
+  await alex("POST", "worlds", { name: "One", template: "survival" });
+  await until(alex, "One", "awake");
+  await alex("POST", "worlds", { name: "Two", template: "survival" });
+  await until(alex, "Two", "asleep");
+  invite("Two");
+  assert.match((await join("two.mc.example", FRIEND)).data.error, /Too many worlds/);
+  invite("One");
+  fake.beforeReply = (route) => (route.includes("/files/") ? "drop" : undefined);
+  assert.equal((await join("one.mc.example", FRIEND)).status, 502);
+});
+
+test("behind a proxy, a world trusts the proxy before it stops checking sign-ins itself", async () => {
+  const { fake, as, until } = await setupProxy();
+  const alex = await as("Alex", "1111");
+  const written: string[] = [];
+  fake.beforeReply = (route) => {
+    const files = [...fake.servers.values()][0]?.files;
+    if (route.endsWith("/power")) written.push(files!.get("config/paper-global.yml")!, files!.get("server.properties")!);
+    else if (/^online-mode=false$/m.test(files?.get("server.properties") ?? "")) assert.ok(files!.has("config/paper-global.yml"));
+  };
+  await alex("POST", "worlds", { name: "Base", template: "survival" });
+  await until(alex, "Base", "awake");
+  assert.equal(written[0], 'proxies:\n  velocity:\n    enabled: true\n    online-mode: true\n    secret: "secret"\n');
+  assert.match(written[1]!, /^online-mode=false$/m);
+  assert.match(written[1]!, /^white-list=true$/m);
+});
+
+test("proxy settings are all or nothing, and without them there is no way in", async () => {
+  assert.throws(() => loadConfig({ ACCEPT_MINECRAFT_EULA: "true", PROXY_TOKEN: "x" }), /all of/);
+  const { app } = await setup();
+  const r = await fetch(`http://127.0.0.1:${app.port}/api/proxy/join`, {
+    method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer undefined" }, body: "{}",
+  });
+  assert.equal(r.status, 401);
+});
+
+test("Paper's own settings survive turning on the proxy", () => {
+  const before = "a: 1\nproxies:\n  bungee-cord:\n    enabled: false\n    online-mode: true\n  # note\n  proxy-protocol: false\n" +
+    "  velocity:\n    # Whether\n    enabled: false\n    online-mode: true\n    secret: ''\n\nscoreboards:\n  enabled: false\n";
+  const after = acceptVelocity(before, 's"1');
+  assert.equal(after, before.replace("    # Whether\n    enabled: false\n    online-mode: true\n    secret: ''\n", '    enabled: true\n    online-mode: true\n    secret: "s\\"1"\n    # Whether\n'));
+  assert.equal(acceptVelocity(after, 's"1'), after, "nothing changes the second time");
+  assert.throws(() => acceptVelocity("a: 1\n", "x"), /no proxies.velocity/);
 });
 
 test("text helpers", () => {
