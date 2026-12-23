@@ -1,0 +1,19 @@
+{
+  "name": "doodcraft",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Lets kids create and run Minecraft worlds on a Pelican panel",
+  "engines": { "node": ">=22.18" },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env src/main.ts",
+    "demo": "node --disable-warning=ExperimentalWarning src/demo.ts",
+    "user": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env src/user.ts",
+    "test": "node --disable-warning=ExperimentalWarning --test \"test/*.test.ts\"",
+    "typecheck": "tsc"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.8.0"
+  }
+}

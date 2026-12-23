@@ -1,0 +1,39 @@
+# Doodcraft
+
+A web page where kids create and run their own Minecraft worlds. It sits in front of a
+[Pelican](https://pelican.dev) panel and keeps the panel's admin key away from the kids' devices.
+
+- **Kids** pick Survival or Creative, name the world and press Create. They can wake any world, and stop or restart their own.
+- **Parents** can stop or restart every world. Deleting a world is only possible in Pelican.
+- **Limits** cap how many worlds each kid has and how much memory all awake worlds use together.
+
+## Try it
+
+Needs Node 22.18 or newer. Nothing else has to be installed.
+
+    npm run demo
+
+This runs the real app against a pretend Pelican. No Minecraft runs, and nothing is saved.
+
+## Run it for real
+
+1. Install Pelican and Wings on a Linux host.
+2. In Pelican, import the [Paper egg](https://github.com/pelican-eggs/minecraft/tree/main/java/paper) and create
+   allocations on the node for the ports in `PORT_RANGE`. Use the host's home network address, or give them an alias.
+3. Make a Pelican user to own the worlds, plus an application key and a client key. `.env.example` says what they need.
+4. Copy `.env.example` to `.env` and fill it in.
+5. Add everyone, then start it:
+
+       npm run user -- Sam kid
+       npm run user -- Dana parent
+       npm start
+
+Run the `user` command again to change someone's PIN.
+
+**Keep it on the home network for now.** Worlds have no friend list yet, so anyone who can reach one can join. The page
+uses plain HTTP and short PINs. Do not forward its port, Pelican's or the worlds' ports to the internet.
+
+## Development
+
+`npm test` runs everything against the pretend Pelican in `src/fake-pelican.ts`. `npm install` is only needed for
+`npm run typecheck`. New kinds of world go in `src/templates.ts`.

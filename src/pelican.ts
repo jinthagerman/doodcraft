@@ -1,0 +1,147 @@
+/** The parts of Pelican Panel 1.x's API that doodcraft uses. */
+import type { Config } from "./config.ts";
+
+export type Signal = "start" | "stop" | "restart";
+
+export interface Server {
+  id: number;
+  uuid: string;
+  external_id: string | null;
+  /** null once installed; otherwise installing, install_failed, suspended, ... */
+  status: string | null;
+  allocation: number | null;
+  relationships?: {
+    allocations?: { data: { attributes: { id: number; ip: string; alias: string | null; port: number } }[] };
+  };
+}
+
+export class PelicanError extends Error {
+  /** 0 when there was no answer at all. */
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+interface Item<T> {
+  attributes: T;
+}
+
+export class Pelican {
+  private config: Config;
+  private eggId?: number;
+
+  constructor(config: Config) {
+    this.config = config;
+  }
+
+  private async request(method: string, path: string, body?: unknown, text?: string): Promise<Response> {
+    const key = path.startsWith("/api/application") ? this.config.appKey : this.config.clientKey;
+    let response: Response;
+    try {
+      response = await fetch(this.config.pelicanUrl + path, {
+        method,
+        headers: {
+          Authorization: `Bearer ${key}`,
+          Accept: "application/json",
+          "Content-Type": text === undefined ? "application/json" : "text/plain",
+        },
+        body: text ?? (body === undefined ? undefined : JSON.stringify(body)),
+        redirect: "error",
+        signal: AbortSignal.timeout(20_000),
+      });
+    } catch (e) {
+      throw new PelicanError(0, `${method} ${path}: no answer (${(e as Error).message})`);
+    }
+    if (!response.ok) {
+      const detail = (await response.text().catch(() => "")).slice(0, 500);
+      throw new PelicanError(response.status, `${method} ${path}: ${response.status} ${detail}`);
+    }
+    return response;
+  }
+
+  private async json<T>(method: string, path: string, body?: unknown): Promise<T> {
+    return (await (await this.request(method, path, body)).json()) as T;
+  }
+
+  private async findEgg(): Promise<number> {
+    if (this.eggId === undefined) {
+      const eggs = await this.json<{ data: Item<{ id: number; name: string }>[] }>("GET", "/api/application/eggs");
+      const egg = eggs.data.find((e) => e.attributes.name.toLowerCase() === this.config.egg.toLowerCase());
+      if (!egg) throw new PelicanError(404, `Pelican has no egg named "${this.config.egg}". Import it first.`);
+      this.eggId = egg.attributes.id;
+    }
+    return this.eggId;
+  }
+
+  async create(world: { externalId: string; name: string; memory: number; disk: number; cpu: number }): Promise<Server> {
+    const reply = await this.json<Item<Server>>("POST", "/api/application/servers", {
+      external_id: world.externalId,
+      name: world.name,
+      user: this.config.ownerId,
+      egg: await this.findEgg(),
+      environment: {
+        MINECRAFT_VERSION: this.config.minecraftVersion,
+        BUILD_NUMBER: "latest",
+        SERVER_JARFILE: "server.jar",
+        // Paper's download service refuses requests without one.
+        USER_AGENT: "doodcraft/0.1",
+      },
+      limits: { memory: world.memory, swap: 0, disk: world.disk, io: 500, cpu: world.cpu },
+      feature_limits: { databases: 0, allocations: 0, backups: 3 },
+      deploy: { tags: [], dedicated_ip: false, port_range: [this.config.portRange] },
+      // The settings files have to be written before the first start.
+      start_on_completion: false,
+    });
+    return reply.attributes;
+  }
+
+  /** The server made for this external id, or undefined if there is none. */
+  async findExternal(externalId: string): Promise<Server | undefined> {
+    try {
+      const path = `/api/application/servers/external/${encodeURIComponent(externalId)}`;
+      return (await this.json<Item<Server>>("GET", path)).attributes;
+    } catch (e) {
+      if (e instanceof PelicanError && e.status === 404) return undefined;
+      throw e;
+    }
+  }
+
+  async list(): Promise<Server[]> {
+    const all: Server[] = [];
+    for (let page = 1, pages = 1; page <= pages; page++) {
+      const reply = await this.json<{ data: Item<Server>[]; meta: { pagination: { total_pages: number } } }>(
+        "GET",
+        `/api/application/servers?include=allocations&per_page=100&sort=id&page=${page}`,
+      );
+      all.push(...reply.data.map((d) => d.attributes));
+      pages = reply.meta.pagination.total_pages;
+    }
+    return all;
+  }
+
+  /** offline, starting, running, stopping, ... Pelican caches this for up to 20 seconds. */
+  async state(uuid: string): Promise<string> {
+    const path = `/api/client/servers/${uuid}/resources`;
+    return (await this.json<Item<{ current_state: string }>>("GET", path)).attributes.current_state;
+  }
+
+  async power(uuid: string, signal: Signal) {
+    await this.request("POST", `/api/client/servers/${uuid}/power`, { signal });
+  }
+
+  /** A top-level file's text, or "" if it does not exist. */
+  async readFile(uuid: string, file: string): Promise<string> {
+    // Asking for a missing file gives an unclear error, so look at the folder first.
+    const base = `/api/client/servers/${uuid}/files`;
+    const folder = await this.json<{ data: Item<{ name: string }>[] }>("GET", `${base}/list?directory=%2F`);
+    if (!folder.data.some((f) => f.attributes.name === file)) return "";
+    return await (await this.request("GET", `${base}/contents?file=${encodeURIComponent(file)}`)).text();
+  }
+
+  async writeFile(uuid: string, file: string, text: string) {
+    const path = `/api/client/servers/${uuid}/files/write?file=${encodeURIComponent(file)}`;
+    await this.request("POST", path, undefined, text);
+  }
+}

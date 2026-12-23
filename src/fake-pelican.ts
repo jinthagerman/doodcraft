@@ -1,0 +1,176 @@
+/**
+ * A stand-in for a Pelican panel, for the demo and the tests. It speaks the same HTTP API as Pelican 1.x for the
+ * routes doodcraft uses, but runs no Minecraft: servers only pretend to install and start.
+ */
+import { randomUUID } from "node:crypto";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+
+interface FakeServer {
+  id: number;
+  uuid: string;
+  external_id: string | null;
+  name: string;
+  status: string | null;
+  port: number;
+  state: string;
+  files: Map<string, string>;
+  environment: Record<string, string>;
+  timer?: NodeJS.Timeout;
+}
+
+export interface FakeOptions {
+  appKey: string;
+  clientKey: string;
+  installMs?: number;
+  startMs?: number;
+  stopMs?: number;
+}
+
+class Refusal extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export async function startFakePelican(options: FakeOptions) {
+  const { installMs = 6_000, startMs = 5_000, stopMs = 2_000 } = options;
+  const servers = new Map<number, FakeServer>();
+  let nextId = 1;
+  /** Tests set this to break things: called before each request. */
+  const fake = { url: "", servers, beforeReply: undefined as ((route: string) => void | "drop" | "drop-after") | undefined, close };
+
+  const allocation = (s: FakeServer) => ({ id: s.port, ip: "127.0.0.1", alias: null, port: s.port, notes: null, assigned: true });
+  const describe = (s: FakeServer, include: boolean) => ({
+    object: "server",
+    attributes: {
+      id: s.id, uuid: s.uuid, identifier: s.uuid.slice(0, 8), external_id: s.external_id, name: s.name,
+      status: s.status, allocation: s.port,
+      ...(include && {
+        relationships: { allocations: { object: "list", data: [{ object: "allocation", attributes: allocation(s) }] } },
+      }),
+    },
+  });
+
+  function later(server: FakeServer, ms: number, change: () => void) {
+    clearTimeout(server.timer);
+    server.timer = setTimeout(change, ms);
+  }
+
+  function create(body: any) {
+    const missing = ["name", "user", "egg", "environment", "limits", "feature_limits"].filter((k) => body[k] === undefined);
+    for (const key of ["memory", "swap", "disk", "io", "cpu"]) {
+      if (typeof body.limits?.[key] !== "number") missing.push(`limits.${key}`);
+    }
+    for (const key of ["databases", "backups"]) if (body.feature_limits?.[key] === undefined) missing.push(`feature_limits.${key}`);
+    for (const key of ["tags", "dedicated_ip", "port_range"]) if (body.deploy?.[key] === undefined) missing.push(`deploy.${key}`);
+    if (!body.environment?.USER_AGENT) missing.push("environment.USER_AGENT");
+    if (missing.length) throw new Refusal(422, `Required: ${missing.join(", ")}`);
+    if (body.egg !== 1) throw new Refusal(422, "The selected egg is invalid.");
+    const all = [...servers.values()];
+    if (all.some((s) => s.external_id === body.external_id)) throw new Refusal(422, "The external id has already been taken.");
+    const [from, to] = String(body.deploy.port_range[0]).split("-").map(Number) as [number, number];
+    let port = from;
+    while (all.some((s) => s.port === port)) port++;
+    if (port > (to ?? from)) throw new Refusal(400, "No allocations satisfying the requirements were found.");
+    const server: FakeServer = {
+      id: nextId++, uuid: randomUUID(), external_id: body.external_id ?? null, name: body.name, status: "installing",
+      port, state: "offline", files: new Map(), environment: body.environment,
+    };
+    servers.set(server.id, server);
+    later(server, installMs, () => {
+      server.status = null;
+      server.files.set("server.properties", "#Minecraft server properties\ngamemode=survival\nserver-port=25565\nmotd=A Minecraft Server\n");
+    });
+    return server;
+  }
+
+  function power(server: FakeServer, signal: string) {
+    const start = () => {
+      server.state = "starting";
+      // Without the EULA, Minecraft writes eula.txt and quits.
+      const accepted = server.files.get("eula.txt")?.includes("eula=true");
+      later(server, startMs, () => (server.state = accepted ? "running" : "offline"));
+    };
+    if (signal === "start") {
+      if (server.state === "offline") start();
+    } else if (signal === "stop" || signal === "restart") {
+      server.state = "stopping";
+      later(server, stopMs, signal === "stop" ? () => (server.state = "offline") : start);
+    } else throw new Refusal(422, "The selected signal is invalid.");
+  }
+
+  function handle(method: string, url: URL, auth: string | undefined, text: string): unknown {
+    const route = `${method} ${url.pathname}`;
+    const isApp = url.pathname.startsWith("/api/application/");
+    if (auth !== `Bearer ${isApp ? options.appKey : options.clientKey}`) throw new Refusal(401, "Unauthenticated.");
+    const include = url.searchParams.get("include") === "allocations";
+
+    if (route === "GET /api/application/eggs") return { object: "list", data: [{ object: "egg", attributes: { id: 1, name: "Paper" } }] };
+    if (route === "POST /api/application/servers") return describe(create(JSON.parse(text)), include);
+    if (route === "GET /api/application/servers") {
+      const size = Number(url.searchParams.get("per_page") ?? 50);
+      const page = Number(url.searchParams.get("page") ?? 1);
+      const all = [...servers.values()];
+      return {
+        object: "list",
+        data: all.slice((page - 1) * size, page * size).map((s) => describe(s, include)),
+        meta: { pagination: { total_pages: Math.max(1, Math.ceil(all.length / size)) } },
+      };
+    }
+    const external = /^GET \/api\/application\/servers\/external\/(.+)$/.exec(route);
+    if (external) {
+      const found = [...servers.values()].find((s) => s.external_id === decodeURIComponent(external[1]!));
+      if (found) return describe(found, include);
+    }
+    const client = /^(GET|POST) \/api\/client\/servers\/([0-9a-f-]+)\/(.+)$/.exec(route);
+    const server = client && [...servers.values()].find((s) => s.uuid === client[2]);
+    if (server) {
+      if (server.status !== null) throw new Refusal(409, "This server has not yet completed its installation process.");
+      const file = url.searchParams.get("file") ?? "";
+      switch (`${method} ${client[3]}`) {
+        case "GET resources":
+          return { object: "stats", attributes: { current_state: server.state, is_suspended: false, resources: {} } };
+        case "POST power":
+          return power(server, JSON.parse(text).signal);
+        case "GET files/list":
+          return { object: "list", data: [...server.files.keys()].map((name) => ({ object: "file_object", attributes: { name } })) };
+        case "GET files/contents":
+          if (!server.files.has(file)) throw new Refusal(500, "An unexpected error was encountered.");
+          return server.files.get(file);
+        case "POST files/write":
+          server.files.set(file, text);
+          return undefined;
+      }
+    }
+    throw new Refusal(404, "The requested resource could not be found.");
+  }
+
+  const http = createServer(async (req, res) => {
+    let text = "";
+    for await (const chunk of req.setEncoding("utf8")) text += chunk;
+    const url = new URL(req.url!, "http://fake");
+    try {
+      const sabotage = fake.beforeReply?.(`${req.method} ${url.pathname}`);
+      if (sabotage === "drop") return void req.socket.destroy();
+      const reply = handle(req.method!, url, req.headers.authorization, text);
+      if (sabotage === "drop-after") return void req.socket.destroy();
+      res.statusCode = reply === undefined ? 204 : 200;
+      res.end(typeof reply === "string" ? reply : reply === undefined ? undefined : JSON.stringify(reply));
+    } catch (e) {
+      res.statusCode = e instanceof Refusal ? e.status : 500;
+      res.end(JSON.stringify({ errors: [{ detail: (e as Error).message }] }));
+    }
+  });
+  await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
+  fake.url = `http://127.0.0.1:${(http.address() as AddressInfo).port}`;
+
+  function close() {
+    for (const s of servers.values()) clearTimeout(s.timer);
+    http.close();
+    http.closeAllConnections();
+  }
+  return fake;
+}

@@ -1,0 +1,103 @@
+import { readFile } from "node:fs/promises";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { type Auth, SESSION_SECONDS } from "./auth.ts";
+import type { User } from "./db.ts";
+import { UserError } from "./errors.ts";
+import type { Signal } from "./pelican.ts";
+import { templates } from "./templates.ts";
+import type { Worlds } from "./worlds.ts";
+
+const FILES: Record<string, [file: string, type: string]> = {
+  "/": ["index.html", "text/html; charset=utf-8"],
+  "/app.js": ["app.js", "text/javascript; charset=utf-8"],
+  "/style.css": ["style.css", "text/css; charset=utf-8"],
+};
+const COOKIE = "doodcraft";
+
+function sessionToken(req: IncomingMessage) {
+  const pair = req.headers.cookie?.split(/;\s*/).find((c) => c.startsWith(`${COOKIE}=`));
+  return pair?.slice(COOKIE.length + 1);
+}
+
+async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  // Other websites cannot send this type without permission, so they cannot act for a signed-in kid.
+  if (!req.headers["content-type"]?.startsWith("application/json")) throw new UserError("Expected JSON.", 415);
+  let text = "";
+  req.setEncoding("utf8");
+  for await (const chunk of req) {
+    text += chunk;
+    if (text.length > 10_000) throw new UserError("That's too much data.", 413);
+  }
+  try {
+    const body = JSON.parse(text || "{}");
+    if (body && typeof body === "object" && !Array.isArray(body)) return body;
+  } catch {}
+  throw new UserError("Expected JSON.");
+}
+
+export function makeServer(auth: Auth, worlds: Worlds) {
+  const setCookie = (res: ServerResponse, token: string, seconds: number) =>
+    res.setHeader("Set-Cookie", `${COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${seconds}`);
+
+  async function api(req: IncomingMessage, res: ServerResponse, path: string): Promise<unknown> {
+    const route = `${req.method} ${path}`;
+    const body = req.method === "GET" ? {} : await readBody(req);
+
+    if (route === "GET /api/people") return auth.users().map(({ id, name }) => ({ id, name }));
+    if (route === "POST /api/login") {
+      setCookie(res, auth.login(Number(body.user), String(body.pin ?? "")), SESSION_SECONDS);
+      return {};
+    }
+    if (route === "POST /api/logout") {
+      auth.logout(sessionToken(req));
+      setCookie(res, "", 0);
+      return {};
+    }
+
+    const user: User | undefined = auth.session(sessionToken(req));
+    if (!user) throw new UserError("Sign in first.", 401);
+    if (route === "GET /api/me") {
+      return { ...user, templates: templates.map(({ id, title, blurb }) => ({ id, title, blurb })) };
+    }
+    if (route === "GET /api/worlds") {
+      const list = await worlds.list(user);
+      return { worlds: list, reachable: worlds.reachable };
+    }
+    if (route === "POST /api/worlds") return worlds.create(user, String(body.name ?? ""), String(body.template ?? ""));
+
+    const match = /^\/api\/worlds\/(\d+)(?:\/(start|stop|restart))?$/.exec(path);
+    if (match && req.method === "POST" && match[2]) return worlds.power(user, Number(match[1]), match[2] as Signal);
+    if (match && req.method === "DELETE" && !match[2]) {
+      await worlds.remove(user, Number(match[1]));
+      return {};
+    }
+    throw new UserError("Not found.", 404);
+  }
+
+  return createServer(async (req, res) => {
+    const path = (req.url ?? "/").split("?")[0]!;
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    res.setHeader("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+    try {
+      if (path.startsWith("/api/")) {
+        const data = await api(req, res, path);
+        res.setHeader("Cache-Control", "no-store");
+        res.setHeader("Content-Type", "application/json");
+        res.end(JSON.stringify(data));
+        return;
+      }
+      const file = FILES[path];
+      if (!file || req.method !== "GET") throw new UserError("Not found.", 404);
+      const content = await readFile(new URL(`../public/${file[0]}`, import.meta.url));
+      res.setHeader("Cache-Control", "no-cache");
+      res.setHeader("Content-Type", file[1]);
+      res.end(content);
+    } catch (e) {
+      if (!(e instanceof UserError)) console.error(req.method, path, e);
+      res.statusCode = e instanceof UserError ? e.status : 500;
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify({ error: e instanceof UserError ? e.message : "Something went wrong. Try again." }));
+    }
+  });
+}

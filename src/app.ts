@@ -1,0 +1,32 @@
+import type { AddressInfo } from "node:net";
+import { Auth } from "./auth.ts";
+import type { Config } from "./config.ts";
+import type { Db } from "./db.ts";
+import { Pelican } from "./pelican.ts";
+import { makeServer } from "./server.ts";
+import { Worlds } from "./worlds.ts";
+
+/** Put the parts together and listen. Used by the real service, the demo and the tests. */
+export async function startApp(db: Db, config: Config, port: number, host?: string) {
+  const auth = new Auth(db);
+  const worlds = new Worlds(db, new Pelican(config), config);
+  const server = makeServer(auth, worlds);
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, host, resolve);
+  });
+  // New worlds have to be finished even if nobody keeps the page open.
+  const timer = setInterval(() => {
+    if (worlds.hasPending()) void worlds.refresh();
+  }, 5_000);
+  return {
+    auth,
+    worlds,
+    port: (server.address() as AddressInfo).port,
+    close() {
+      clearInterval(timer);
+      server.close();
+      server.closeAllConnections();
+    },
+  };
+}
