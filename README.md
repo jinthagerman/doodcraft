@@ -33,6 +33,16 @@ Run the `user` command again to change someone's PIN.
 **Keep it on the home network for now.** Worlds have no friend list yet, so anyone who can reach one can join. The page
 uses plain HTTP and short PINs. Do not forward its port, Pelican's or the worlds' ports to the internet.
 
+## Test against a real Pelican
+
+On a Mac with [Lima](https://lima-vm.io) (`brew install lima`):
+
+    ./dev/pelican-vm.sh
+
+This sets up Pelican and Wings in a throwaway Linux VM and writes the keys to `.env`. Worlds are reachable from this Mac
+only. Then set `ACCEPT_MINECRAFT_EULA`, add someone and run `npm start` as above. `limactl stop pelican` frees its memory,
+and `limactl delete --force pelican` removes it with every world in it.
+
 ## Development
 
 `npm test` runs everything against the pretend Pelican in `src/fake-pelican.ts`. `npm install` is only needed for
