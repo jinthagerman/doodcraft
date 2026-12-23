@@ -15,8 +15,11 @@ export interface Config {
     domain: string;
     token: string;
     secret: string;
-    worldHost: string;
   };
+  /** Where worlds that listen on every address are found by doodcraft and the proxy. */
+  worldHost: string;
+  /** Empty worlds go to sleep after this long. 0 for never. */
+  idleMinutes: number;
 }
 
 export const databasePath = (env = process.env) => env.DATABASE || "data/doodcraft.db";
@@ -50,8 +53,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     maxWorldsPerKid: whole("MAX_WORLDS_PER_KID", 3),
     maxAwakeMemory: whole("MAX_AWAKE_MEMORY_MB", 9216),
     joinHost: env.JOIN_HOST?.trim() || "",
-    proxy: domain && token && secret
-      ? { domain: domain.toLowerCase(), token, secret, worldHost: env.PROXY_WORLD_HOST?.trim() || "127.0.0.1" }
-      : undefined,
+    proxy: domain && token && secret ? { domain: domain.toLowerCase(), token, secret } : undefined,
+    worldHost: env.WORLD_HOST?.trim() || "127.0.0.1",
+    idleMinutes: env.IDLE_MINUTES?.trim() === "0" ? 0 : whole("IDLE_MINUTES", 15),
   };
 }

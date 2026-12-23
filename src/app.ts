@@ -19,12 +19,14 @@ export async function startApp(db: Db, config: Config, port: number, host?: stri
   const timer = setInterval(() => {
     if (worlds.hasPending()) void worlds.refresh();
   }, 5_000);
+  const idleTimer = setInterval(() => void worlds.sleepIdle(), 60_000);
   return {
     auth,
     worlds,
     port: (server.address() as AddressInfo).port,
     close() {
       clearInterval(timer);
+      clearInterval(idleTimer);
       server.close();
       server.closeAllConnections();
     },

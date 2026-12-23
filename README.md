@@ -6,6 +6,8 @@ A web page where kids create and run their own Minecraft worlds. It sits in fron
 - **Kids** pick Survival or Creative, name the world and press Create. They can wake any world, and stop or restart their own.
 - **Parents** can stop or restart every world. Deleting a world is only possible in Pelican.
 - **Limits** cap how many worlds each kid has and how much memory all awake worlds use together.
+- **Empty worlds** go to sleep after 15 minutes. `IDLE_MINUTES` changes that. If a world can't say how many people are
+  playing, it is left alone.
 
 ## Try it
 
@@ -43,8 +45,7 @@ Anyone who isn't on the whitelist is refused and wakes nothing. If doodcraft can
 Set `JOIN_DOMAIN`, `PROXY_TOKEN` and `VELOCITY_SECRET`. Each world is switched over the next time it starts, and from then
 on only accepts players from the proxy. `dev/velocity-vm.sh` shows how to build the plugin and run Velocity with it.
 
-Until the page can edit whitelists, use `whitelist add <name>` in a world's Pelican console. Worlds don't go to sleep by
-themselves yet.
+Until the page can edit whitelists, use `whitelist add <name>` in a world's Pelican console.
 
 ## Test against a real Pelican
 

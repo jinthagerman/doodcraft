@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createServer } from "node:net";
 import { afterEach, test } from "node:test";
 import { startApp } from "../src/app.ts";
 import { Auth } from "../src/auth.ts";
@@ -6,7 +7,9 @@ import { loadConfig } from "../src/config.ts";
 import { openDb } from "../src/db.ts";
 import { type FakeOptions, startFakePelican } from "../src/fake-pelican.ts";
 import { acceptVelocity, escapeProperty, mergeProperties } from "../src/templates.ts";
-import { slugify } from "../src/worlds.ts";
+import { Pelican } from "../src/pelican.ts";
+import { countPlayers } from "../src/ping.ts";
+import { slugify, Worlds } from "../src/worlds.ts";
 
 const cleanup: (() => void)[] = [];
 afterEach(() => {
@@ -50,7 +53,7 @@ async function setup(env: NodeJS.ProcessEnv = {}, timing: Partial<FakeOptions> =
     }
     assert.fail(`${name} is ${world?.status}, not ${status}`);
   }
-  return { fake, app, db, as, until, phase };
+  return { fake, app, db, config, as, until, phase };
 }
 
 test("a kid creates a world and it wakes up, set up as its template says", async () => {
@@ -269,6 +272,87 @@ test("Paper's own settings survive turning on the proxy", () => {
   assert.equal(after, before.replace("    # Whether\n    enabled: false\n    online-mode: true\n    secret: ''\n", '    enabled: true\n    online-mode: true\n    secret: "s\\"1"\n    # Whether\n'));
   assert.equal(acceptVelocity(after, 's"1'), after, "nothing changes the second time");
   assert.throws(() => acceptVelocity("a: 1\n", "x"), /no proxies.velocity/);
+});
+
+test("an empty world goes to sleep after a while, but never under someone", async () => {
+  const { fake, db, config, as, until, invite } = await setupProxy({ IDLE_MINUTES: "10" });
+  const alex = await as("Alex", "1111");
+  await alex("POST", "worlds", { name: "Base", template: "survival" });
+  await until(alex, "Base", "awake");
+  invite("Base");
+  let now = Date.now();
+  let players: number | Error = 0;
+  let asked = 0;
+  let onAsk = () => {};
+  const worlds = new Worlds(db, new Pelican(config), config, () => now, async (host, port) => {
+    assert.deepEqual([host, port], ["127.0.0.1", 25570]);
+    asked++;
+    onAsk();
+    if (players instanceof Error) throw players;
+    return players;
+  });
+  const server = [...fake.servers.values()][0]!;
+  const after = async (minutes: number) => {
+    now += minutes * 60_000;
+    await worlds.sleepIdle();
+    return server.state;
+  };
+  assert.equal(await after(0), "running");
+  assert.equal(await after(9), "running", "not empty for long enough");
+  players = 1;
+  assert.equal(await after(2), "running", "someone is playing");
+  players = 0;
+  assert.equal(await after(20), "running", "the wait starts again once they leave");
+  players = new Error("no answer");
+  assert.equal(await after(11), "running", "unknown is not empty");
+  players = 0;
+  await after(1);
+  await worlds.join("base.mc.example", FRIEND);
+  assert.equal(await after(11), "running", "someone was just let in");
+  // Someone gets in between the first and the last look.
+  asked = 0;
+  onAsk = () => void (asked === 2 && (players = 1));
+  assert.equal(await after(11), "running");
+  assert.equal(asked, 2);
+  onAsk = () => {};
+  players = 0;
+  await after(1);
+  assert.notEqual(await after(11), "running");
+});
+
+test("idle sleep can be turned off, but not set to nonsense", () => {
+  const env = { ACCEPT_MINECRAFT_EULA: "true", PELICAN_URL: "x", PELICAN_APP_KEY: "x", PELICAN_CLIENT_KEY: "x", PELICAN_OWNER_ID: "1" };
+  assert.equal(loadConfig(env).idleMinutes, 15);
+  assert.equal(loadConfig({ ...env, IDLE_MINUTES: "0" }).idleMinutes, 0);
+  assert.throws(() => loadConfig({ ...env, IDLE_MINUTES: "soon" }), /IDLE_MINUTES/);
+});
+
+test("counting players copes with split and wrong answers", async () => {
+  const json = Buffer.from(JSON.stringify({ description: "é".repeat(100), players: { online: 3, max: 20 } }));
+  const two = (n: number) => Buffer.from([(n & 127) | 128, n >> 7]);
+  const good = Buffer.concat([two(json.length + 3), Buffer.from([0]), two(json.length), json]);
+  const ask = async (chunks: Buffer[]) => {
+    const server = createServer((s) => {
+      s.on("error", () => {});
+      s.once("data", async () => {
+        for (const c of chunks) {
+          s.write(c);
+          await new Promise((r) => setTimeout(r, 5));
+        }
+        s.end();
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    try {
+      return await countPlayers("127.0.0.1", (server.address() as any).port, 500);
+    } finally {
+      server.close();
+    }
+  };
+  assert.equal(await ask([good.subarray(0, 1), good.subarray(1, 60), good.subarray(60)]), 3);
+  await assert.rejects(ask([good.subarray(0, 60)]));
+  await assert.rejects(ask([Buffer.from("HTTP/1.1 400 Bad Request\r\n\r\n")]));
+  await assert.rejects(ask([Buffer.from([4, 0, 2, 0x7b, 0x7d])]), /no player count/);
 });
 
 test("text helpers", () => {

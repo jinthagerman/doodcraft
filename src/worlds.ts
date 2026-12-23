@@ -1,6 +1,7 @@
 import type { Config } from "./config.ts";
 import type { Db, User, World } from "./db.ts";
 import { UserError } from "./errors.ts";
+import { countPlayers } from "./ping.ts";
 import { type Pelican, PelicanError, type Server, type Signal } from "./pelican.ts";
 import { acceptVelocity, escapeProperty, findTemplate, mergeProperties } from "./templates.ts";
 
@@ -20,7 +21,7 @@ export interface WorldView {
 interface Seen {
   status: Status;
   address: string | null;
-  /** Where the proxy finds it. */
+  /** Where doodcraft and the proxy find it. */
   backend?: Backend;
 }
 export interface Backend {
@@ -74,20 +75,23 @@ export class Worlds {
   private pelican: Pelican;
   private config: Config;
   private now: () => number;
+  private countPlayers: typeof countPlayers;
   private seen = new Map<number, Seen>();
   private settling = new Map<number, { signal: Signal; until: number }>();
   private inFlight = new Set<number>();
+  private emptySince = new Map<number, number>();
   private whitelists = new Map<number, { at: number; uuids: Promise<Set<string>> }>();
   private refreshedAt = 0;
   private refreshing?: Promise<void>;
   private queue: Promise<unknown> = Promise.resolve();
   reachable = true;
 
-  constructor(db: Db, pelican: Pelican, config: Config, now = Date.now) {
+  constructor(db: Db, pelican: Pelican, config: Config, now = Date.now, count = countPlayers) {
     this.db = db;
     this.pelican = pelican;
     this.config = config;
     this.now = now;
+    this.countPlayers = count;
   }
 
   // ---- reading ----
@@ -259,8 +263,38 @@ export class Worlds {
           throw new UserError(`${world.name} didn't wake up. Try again in a moment.`, 502);
         }
       }
+      // They count as playing from now on, though the world does not know them yet.
+      this.emptySince.delete(world.id);
       return { ...backend, name: world.slug, title: world.name };
     });
+  }
+
+  /** Put worlds to sleep that have been empty for a while. Called every minute. Never throws. */
+  async sleepIdle(): Promise<void> {
+    if (!this.config.idleMinutes) return;
+    await this.refresh();
+    await Promise.all(
+      this.all().map(async (world) => {
+        if (!(await this.isEmpty(world))) return void this.emptySince.delete(world.id);
+        const since = this.emptySince.get(world.id);
+        if (since === undefined) return void this.emptySince.set(world.id, this.now());
+        if (this.now() - since < this.config.idleMinutes * 60_000) return;
+        await this.exclusive(async () => {
+          // Someone may have joined or pressed a button while this waited its turn.
+          if (!(await this.isEmpty(world)) || this.emptySince.get(world.id) !== since) return;
+          this.emptySince.delete(world.id);
+          console.log(`${world.slug} is empty, putting it to sleep`);
+          await this.signal(world, "stop");
+        }).catch((e) => console.error(`putting ${world.slug} to sleep:`, (e as Error).message));
+      }),
+    );
+  }
+
+  /** Only true when the world itself says so. */
+  private async isEmpty(world: World): Promise<boolean> {
+    const backend = this.seen.get(world.id)?.backend;
+    if (!backend || this.status(world) !== "awake") return false;
+    return this.countPlayers(backend.host, backend.port).then((n) => n === 0, () => false);
   }
 
   /** The ids of everyone on a world's own whitelist, which can be read while it sleeps. */
@@ -415,15 +449,11 @@ export class Worlds {
   private address(world: World, server: Server): Omit<Seen, "status"> {
     const mine = server.relationships?.allocations?.data.find((a) => a.attributes.id === server.allocation)?.attributes;
     if (!mine) return { address: null };
-    const { proxy, joinHost } = this.config;
+    const { proxy, joinHost, worldHost } = this.config;
     const everywhere = ["0.0.0.0", "::"].includes(mine.ip);
-    if (proxy) {
-      return {
-        address: `${world.slug}.${proxy.domain}`,
-        backend: { host: everywhere ? proxy.worldHost : mine.ip, port: mine.port },
-      };
-    }
+    const backend = { host: everywhere ? worldHost : mine.ip, port: mine.port };
+    if (proxy) return { address: `${world.slug}.${proxy.domain}`, backend };
     const host = mine.alias || (everywhere ? joinHost : mine.ip);
-    return { address: host ? `${host}:${mine.port}` : null };
+    return { address: host ? `${host}:${mine.port}` : null, backend };
   }
 }
