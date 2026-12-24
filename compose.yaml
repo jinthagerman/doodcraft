@@ -1,0 +1,80 @@
+# Pelican and doodcraft for an always-on machine such as a NAS. Copy nas.env.example to .env first. See INSTALL.md.
+name: doodcraft
+
+services:
+  # Prepares everything, then stops. It is meant to show as "exited".
+  setup:
+    image: &panel ghcr.io/pelican/panel:v1.0.0
+    container_name: doodcraft-setup
+    user: root
+    entrypoint: [/bin/ash, /setup/setup.sh]
+    command: []
+    environment: &panel-settings
+      APP_URL: http://${NAS_IP}:8000
+      # Without this it only answers to the name in APP_URL, and gives doodcraft empty pages.
+      BEHIND_PROXY: "true"
+      APP_ENV: production
+      XDG_DATA_HOME: /pelican-data
+      DB_CONNECTION: sqlite
+      MAIL_MAILER: log
+      NAS_IP: ${NAS_IP}
+      GAME_HOST_IP: ${GAME_HOST_IP}
+      JOIN_DOMAIN: ${JOIN_DOMAIN}
+      NAS_BACKUP_FOLDER: ${NAS_BACKUP_FOLDER:-}
+      ACCEPT_MINECRAFT_EULA: ${ACCEPT_MINECRAFT_EULA:-false}
+    healthcheck: { disable: true }
+    volumes:
+      - ./nas:/setup:ro
+      - ./game-host:/game-host:ro
+      - ./proxy:/proxy:ro
+      - ./data/pelican:/pelican-data
+      - ./data/doodcraft:/doodcraft-data
+      - ./data/config:/config
+      - ./to-game-host:/to-game-host
+
+  panel:
+    image: *panel
+    container_name: doodcraft-panel
+    restart: unless-stopped
+    depends_on: { setup: { condition: service_completed_successfully } }
+    ports: ["8000:80"]
+    environment: *panel-settings
+    volumes:
+      - ./data/pelican:/pelican-data
+
+  doodcraft:
+    build: .
+    image: doodcraft
+    container_name: doodcraft
+    restart: unless-stopped
+    init: true
+    depends_on: { setup: { condition: service_completed_successfully } }
+    ports: ["8080:8080"]
+    environment:
+      PELICAN_URL: http://panel
+      JOIN_DOMAIN: ${JOIN_DOMAIN}
+      ACCEPT_MINECRAFT_EULA: ${ACCEPT_MINECRAFT_EULA:-false}
+      MINECRAFT_VERSION: ${MINECRAFT_VERSION:-latest}
+      MAX_WORLDS_PER_KID: ${MAX_WORLDS_PER_KID:-3}
+      MAX_AWAKE_MEMORY_MB: ${MAX_AWAKE_MEMORY_MB:-4096}
+      IDLE_MINUTES: ${IDLE_MINUTES:-15}
+      TZ: ${TZ:-Etc/UTC}
+    volumes:
+      - ./data/doodcraft:/data
+      - ./data/config:/config:ro
+
+  # Copies both databases into database-copies/ every night. Worlds are backed up separately.
+  database-copies:
+    image: doodcraft
+    container_name: doodcraft-database-copies
+    restart: unless-stopped
+    init: true
+    depends_on: { doodcraft: { condition: service_started }, panel: { condition: service_started } }
+    user: root
+    command: [node, --disable-warning=ExperimentalWarning, src/copy-databases.ts]
+    healthcheck: { disable: true }
+    environment:
+      TZ: ${TZ:-Etc/UTC}
+    volumes:
+      - ./data:/live
+      - ./database-copies:/copies

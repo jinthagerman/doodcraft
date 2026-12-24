@@ -9,6 +9,8 @@ A web page where kids create and run their own Minecraft worlds. It sits in fron
   right person. Someone who tried to join without an invitation shows up on the page, and only a parent can let them in.
 - **Family members** add their own Minecraft account once and can then join every world.
 - **Limits** cap how many worlds each kid has and how much memory all awake worlds use together.
+- **Memory** follows what is installed: 2 GB for a plain world, 4 GB with a `.jar` in its `plugins` or `mods` folder. That is
+  checked at every start and restart. A size set by hand in Pelican, for example for something big, is kept.
 - **Empty worlds** go to sleep after 15 minutes. `IDLE_MINUTES` changes that. If a world can't say how many people are
   playing, it is left alone.
 - **Backups** are made whenever a world goes to sleep after being used, and every 6 hours while it stays awake. Parents can
@@ -23,6 +25,8 @@ Needs Node 22.18 or newer. Nothing else has to be installed.
 This runs the real app against a pretend Pelican. No Minecraft runs, and nothing is saved.
 
 ## Run it for real
+
+**[INSTALL.md](INSTALL.md) sets up everything** on a NAS and a game host. To add doodcraft to a Pelican you already have:
 
 1. Install Pelican and Wings on a Linux host.
 2. In Pelican, import the [Paper egg](https://github.com/pelican-eggs/minecraft/tree/main/java/paper) and create
@@ -48,7 +52,7 @@ the world's guest list, wakes the world if it sleeps, and says where it is. The 
 Anyone who isn't on it is refused and wakes nothing. If doodcraft can't be reached, nobody gets in.
 
 Set `JOIN_DOMAIN`, `PROXY_TOKEN` and `VELOCITY_SECRET`. Each world is switched over the next time it starts, and from then
-on only accepts players from the proxy. `dev/velocity-vm.sh` shows how to build the plugin and run Velocity with it.
+on only accepts players from the proxy. `game-host/velocity.sh` builds the plugin and runs Velocity with it.
 
 Doodcraft writes each world's whitelist itself, so changes made with Minecraft's `/whitelist` command are lost.
 
@@ -63,7 +67,7 @@ the gaps with new, empty land.
 
 **These backups do not survive a broken disk.** By default they are on the same disk as the worlds, and deleting a server in
 Pelican deletes its backups too. Point `backup_directory` in Wings' `config.yml` at another disk, or add S3 storage in Pelican.
-Doodcraft's own people and guest lists, in `DATABASE`, are not included.
+Doodcraft's own people and guest lists, in `DATABASE`, are not included. INSTALL.md's setup takes care of all three.
 
 ## Test against a real Pelican
 

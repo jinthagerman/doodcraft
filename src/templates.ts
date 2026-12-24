@@ -2,13 +2,18 @@ export interface Template {
   id: string;
   title: string;
   blurb: string;
-  memory: number; // MB
   disk: number; // MB
   cpu: number; // 100 = one core
   properties: Record<string, string>;
 }
 
-const base = { memory: 3072, disk: 10240, cpu: 200 };
+/** MB for a plain world, and for one with mods or plugins. Decided each time it starts. */
+export const PLAIN_MEMORY = 2048;
+export const MODDED_MEMORY = 4096;
+/** Any other size was chosen by hand in Pelican, and is kept. 3072 is what older doodcrafts gave every world. */
+export const isOurSize = (memory: number) => [PLAIN_MEMORY, 3072, MODDED_MEMORY].includes(memory);
+
+const base = { disk: 10240, cpu: 200 };
 
 /** What kids can pick from. Add an entry here to offer another kind of world. */
 export const templates: Template[] = [

@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, test } from "node:test";
 import { startApp } from "../src/app.ts";
 import { Auth } from "../src/auth.ts";
 import { thin } from "../src/backups.ts";
 import { loadConfig } from "../src/config.ts";
+import { copyDatabases } from "../src/copy-databases.ts";
 import { openDb } from "../src/db.ts";
 import { type FakeOptions, startFakePelican } from "../src/fake-pelican.ts";
 import { acceptVelocity, escapeProperty, mergeProperties } from "../src/templates.ts";
@@ -101,12 +106,12 @@ test("only the owner or a parent can stop a world, but anyone can wake it", asyn
 });
 
 test("limits hold when buttons are pressed at the same time", async () => {
-  const { app, fake, as } = await setup({ MAX_WORLDS_PER_KID: "2", MAX_AWAKE_MEMORY_MB: "4096" });
+  const { app, fake, as } = await setup({ MAX_WORLDS_PER_KID: "2", MAX_AWAKE_MEMORY_MB: "3072" });
   const alex = await as("Alex", "1111");
   const replies = await Promise.all(["A1", "A2", "A3", "A4"].map((name) => alex("POST", "worlds", { name, template: "survival" })));
   assert.deepEqual(replies.map((r) => r.status).sort(), [200, 200, 409, 409]);
   assert.equal(fake.servers.size, 2);
-  // Only one 3 GB world fits in 4 GB.
+  // Only one 2 GB world fits in 3 GB.
   for (let i = 0; i < 100 && ![...fake.servers.values()].some((s) => s.state === "running"); i++) {
     await app.worlds.refresh();
     await new Promise((r) => setTimeout(r, 10));
@@ -117,6 +122,57 @@ test("limits hold when buttons are pressed at the same time", async () => {
   assert.deepEqual(states, ["offline", "running"]);
   const asleep = (await alex("GET", "worlds")).data.worlds.find((w: any) => w.status === "asleep");
   assert.match((await alex("POST", `worlds/${asleep.id}/start`)).data.error, /Too many worlds/);
+});
+
+test("a world gets more memory when it has mods, and gives it back without them", async () => {
+  const { app, fake, as, until } = await setup({ MAX_AWAKE_MEMORY_MB: "5120" });
+  const alex = await as("Alex", "1111");
+  const press = async (id: number, signal: string) => {
+    const reply = await alex("POST", `worlds/${id}/${signal}`);
+    // As if the time in which Pelican may repeat old answers had passed.
+    if (signal !== "start") (app.worlds as any).settling.clear();
+    return reply;
+  };
+  const one = (await alex("POST", "worlds", { name: "One", template: "survival" })).data.id;
+  await until(alex, "One", "awake");
+  const [server] = [...fake.servers.values()] as [any];
+  assert.equal(server.limits.memory, 2048);
+  assert.equal(server.limits.disk, 10240);
+
+  // Folders and settings alone are not mods.
+  server.files.set("plugins/spark/config.json", "{}");
+  await press(one, "restart");
+  await until(alex, "One", "awake");
+  assert.equal(server.limits.memory, 2048);
+  server.files.set("plugins/Fun.jar", "");
+  await press(one, "restart");
+  assert.equal(server.limits.memory, 4096);
+  assert.equal(server.limits.disk, 10240);
+  await until(alex, "One", "awake");
+
+  // 4 + 2 GB is too much for 5.
+  const two = (await alex("POST", "worlds", { name: "Two", template: "survival" })).data.id;
+  await until(alex, "Two", "asleep");
+  assert.match((await press(two, "start")).data.error, /Too many worlds/);
+
+  // A running world never loses memory, a sleeping one does when it wakes.
+  server.files.delete("plugins/Fun.jar");
+  await press(one, "restart");
+  await until(alex, "One", "awake");
+  assert.equal(server.limits.memory, 4096);
+  await press(one, "stop");
+  await until(alex, "One", "asleep");
+  assert.equal((await press(one, "start")).status, 200);
+  assert.equal(server.limits.memory, 2048);
+  assert.equal((await press(two, "start")).status, 200);
+
+  // Sizes chosen in Pelican stay.
+  await until(alex, "One", "awake");
+  await press(one, "stop");
+  await until(alex, "One", "asleep");
+  server.limits.memory = 1024;
+  await press(one, "start");
+  assert.equal(server.limits.memory, 1024);
 });
 
 test("bad names and duplicates are refused", async () => {
@@ -245,7 +301,7 @@ test("joining wakes a world for someone on its guest list and for nobody else", 
 });
 
 test("waking by joining respects the memory limit", async () => {
-  const { as, until, join, invite } = await setupProxy({ MAX_AWAKE_MEMORY_MB: "4096" });
+  const { as, until, join, invite } = await setupProxy({ MAX_AWAKE_MEMORY_MB: "3072" });
   const alex = await as("Alex", "1111");
   await alex("POST", "worlds", { name: "One", template: "survival" });
   await until(alex, "One", "awake");
@@ -660,4 +716,33 @@ test("text helpers", () => {
   assert.equal(mergeProperties("#hi\na=1\r\nb = 2\n", { b: "3", c: "4" }), "#hi\na=1\nb=3\nc=4\n");
   assert.equal(mergeProperties("", { a: "1" }), "a=1\n");
   assert.equal(escapeProperty("a\\é"), "a\\\\\\u00e9");
+});
+
+test("databases are copied with what is needed to use them, and old copies go", () => {
+  const root = mkdtempSync(join(tmpdir(), "doodcraft-"));
+  cleanup.push(() => rmSync(root, { recursive: true }));
+  const [live, copies] = [join(root, "data"), join(root, "copies")];
+  for (const folder of ["doodcraft", "pelican/database", "config"]) mkdirSync(join(live, folder), { recursive: true });
+  mkdirSync(copies);
+  writeFileSync(join(live, "pelican/.env"), "APP_KEY=x");
+  writeFileSync(join(live, "config/doodcraft.env"), "PROXY_TOKEN=x");
+  const db = openDb(join(live, "doodcraft/doodcraft.db"));
+  new Auth(db).saveUser("Alex", "kid", "1111");
+  assert.throws(() => copyDatabases(live, copies), /database.sqlite is not there/);
+  assert.deepEqual(readdirSync(copies).filter((d) => d !== "unfinished"), [], "never half a copy");
+  const pelican = new DatabaseSync(join(live, "pelican/database/database.sqlite"));
+  pelican.exec("CREATE TABLE servers (id INTEGER); INSERT INTO servers VALUES (7)");
+  for (let day = 1; day <= 16; day++) copyDatabases(live, copies, new Date(2026, 0, day));
+  const kept = readdirSync(copies);
+  assert.equal(kept.length, 14);
+  assert.ok(kept.includes("2026-01-16") && !kept.includes("2026-01-02"));
+  // Taken while doodcraft has it open, and from the same day twice.
+  new Auth(db).saveUser("Steve", "kid", "2222");
+  const newest = join(copies, copyDatabases(live, copies, new Date(2026, 0, 16)));
+  const copy = openDb(join(newest, "doodcraft/doodcraft.db"));
+  assert.deepEqual(new Auth(copy).users().map((u) => u.name), ["Alex", "Steve"]);
+  assert.equal(readFileSync(join(newest, "pelican/.env"), "utf8"), "APP_KEY=x");
+  copy.close();
+  pelican.close();
+  db.close();
 });

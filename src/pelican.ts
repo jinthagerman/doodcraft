@@ -10,6 +10,7 @@ export interface Server {
   /** null once installed; otherwise installing, install_failed, suspended, ... */
   status: string | null;
   allocation: number | null;
+  limits: { memory: number; swap: number; disk: number; io: number; cpu: number; threads: string | null };
   feature_limits: { databases: number; allocations: number; backups: number };
   relationships?: {
     allocations?: { data: { attributes: { id: number; ip: string; alias: string | null; port: number } }[] };
@@ -100,6 +101,8 @@ export class Pelican {
         // Paper's download service refuses requests without one.
         USER_AGENT: "doodcraft/0.1",
       },
+      // The egg's own command lets Minecraft fill 95% of the memory. Java needs more than the rest, and would get killed.
+      startup: "java -Xms128M -XX:MaxRAMPercentage=75.0 -Dterminal.jline=false -Dterminal.ansi=true -jar {{SERVER_JARFILE}}",
       limits: { memory: world.memory, swap: 0, disk: world.disk, io: 500, cpu: world.cpu },
       feature_limits: { databases: 0, allocations: 0, backups: 20 },
       deploy: { tags: [], dedicated_ip: false, port_range: [this.config.portRange] },
@@ -148,18 +151,27 @@ export class Pelican {
     await this.request("POST", `/api/client/servers/${uuid}/command`, { command });
   }
 
+  private async names(uuid: string, directory: string): Promise<string[]> {
+    const path = `/api/client/servers/${uuid}/files/list?directory=${encodeURIComponent(directory)}`;
+    return (await this.json<{ data: Item<{ name: string }>[] }>("GET", path)).data.map((f) => f.attributes.name);
+  }
+
+  /** Whether anything is installed in its mods or plugins folder. */
+  async hasMods(uuid: string): Promise<boolean> {
+    const folders = (await this.names(uuid, "/")).filter((name) => name === "mods" || name === "plugins");
+    const inside = await Promise.all(folders.map((folder) => this.names(uuid, `/${folder}/`)));
+    return inside.flat().some((name) => /\.jar$/i.test(name));
+  }
+
   /** A file's text, or "" if it does not exist. */
   async readFile(uuid: string, file: string): Promise<string> {
     // Asking for a missing file gives an unclear error, so look for each part of its path first.
-    const base = `/api/client/servers/${uuid}/files`;
     let directory = "/";
     for (const part of file.split("/")) {
-      const path = `${base}/list?directory=${encodeURIComponent(directory)}`;
-      const folder = await this.json<{ data: Item<{ name: string }>[] }>("GET", path);
-      if (!folder.data.some((f) => f.attributes.name === part)) return "";
+      if (!(await this.names(uuid, directory)).includes(part)) return "";
       directory += `${part}/`;
     }
-    return await (await this.request("GET", `${base}/contents?file=${encodeURIComponent(file)}`)).text();
+    return await (await this.request("GET", `/api/client/servers/${uuid}/files/contents?file=${encodeURIComponent(file)}`)).text();
   }
 
   async writeFile(uuid: string, file: string, text: string) {
@@ -174,6 +186,16 @@ export class Pelican {
     await this.request("PATCH", `/api/application/servers/${id}/build`, {
       allocation: attributes.allocation,
       feature_limits: { ...attributes.feature_limits, backups: count },
+    });
+  }
+
+  /** Takes effect the next time it starts. */
+  async setMemory(id: number, memory: number) {
+    const { attributes } = await this.json<Item<Server>>("GET", `/api/application/servers/${id}`);
+    await this.request("PATCH", `/api/application/servers/${id}/build`, {
+      allocation: attributes.allocation,
+      feature_limits: attributes.feature_limits,
+      limits: { ...attributes.limits, memory },
     });
   }
 

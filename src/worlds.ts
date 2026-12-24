@@ -4,7 +4,7 @@ import { UserError } from "./errors.ts";
 import { guestList, recordKnock } from "./friends.ts";
 import { countPlayers } from "./ping.ts";
 import { type Pelican, PelicanError, type Server, type Signal } from "./pelican.ts";
-import { acceptVelocity, escapeProperty, findTemplate, mergeProperties } from "./templates.ts";
+import { acceptVelocity, escapeProperty, findTemplate, isOurSize, mergeProperties, MODDED_MEMORY, PLAIN_MEMORY } from "./templates.ts";
 
 export type Status = "building" | "asleep" | "waking" | "awake" | "stopping" | "failed" | "missing" | "unknown" | "restoring" | "broken";
 
@@ -80,6 +80,8 @@ export class Worlds {
   private countPlayers: typeof countPlayers;
   private seen = new Map<number, Seen>();
   private settling = new Map<number, { signal: Signal; until: number }>();
+  /** MB each world gets, or will once it has started. */
+  private memory = new Map<number, number>();
   private inFlight = new Set<number>();
   private emptySince = new Map<number, number>();
   /** The guest list each world was last told. */
@@ -200,8 +202,8 @@ export class Worlds {
       const world = this.get(Number(lastInsertRowid));
       this.inFlight.add(world.id);
       try {
-        const { memory, disk, cpu } = template;
-        this.adopt(world, await this.pelican.create({ externalId: externalId(world), name, memory, disk, cpu }));
+        const { disk, cpu } = template;
+        this.adopt(world, await this.pelican.create({ externalId: externalId(world), name, memory: PLAIN_MEMORY, disk, cpu }));
       } catch (e) {
         console.error(`creating ${slug}:`, (e as Error).message);
         if (e instanceof PelicanError && e.status >= 400 && e.status < 500) {
@@ -227,15 +229,15 @@ export class Worlds {
         if (!this.reachable) throw new UserError("Can't reach the server computer right now.", 502);
         throw new UserError("That world is busy or has already done that.", 409);
       }
-      if (signal === "start" && !this.fits(world)) {
-        throw new UserError("Too many worlds are awake. Put another one to sleep first.", 409);
-      }
+      let room = true;
       try {
-        await (signal === "start" ? this.start(world) : this.signal(world, signal));
+        if (signal === "stop") await this.signal(world, signal);
+        else room = await this.start(world, signal);
       } catch (e) {
         console.error(`${signal} ${world.slug}:`, (e as Error).message);
         throw new UserError("The server computer didn't answer. Try again in a moment.", 502);
       }
+      if (!room) throw new UserError("Too many worlds are awake. Put another one to sleep first.", 409);
       return this.view(world, user);
     });
   }
@@ -269,13 +271,14 @@ export class Worlds {
         throw new UserError(`${world.name} isn't working right now. Ask a parent to check it.`, 502);
       }
       if (status === "asleep") {
-        if (!this.fits(world)) throw new UserError("Too many worlds are awake. Put another one to sleep first.", 409);
+        let room: boolean;
         try {
-          await this.start(world);
+          room = await this.start(world);
         } catch (e) {
           console.error(`waking ${slug}:`, (e as Error).message);
           throw new UserError(`${world.name} didn't wake up. Try again in a moment.`, 502);
         }
+        if (!room) throw new UserError("Too many worlds are awake. Put another one to sleep first.", 409);
       }
       // The world checks its own list too. If it can't be told, it may still know this player.
       if (status === "awake") {
@@ -346,15 +349,29 @@ export class Worlds {
     this.db.prepare("DELETE FROM worlds WHERE id = ?").run(id);
   }
 
-  private async start(world: World) {
-    // Counted from before the first call, so two new worlds cannot both take the last free memory.
-    this.settling.set(world.id, { signal: "start", until: this.now() + SETTLE_MS });
+  /** Start or restart it with the memory it needs now. False if there is no room for that. */
+  private async start(world: World, signal: "start" | "restart" = "start"): Promise<boolean> {
+    const had = this.memory.get(world.id) ?? MODDED_MEMORY;
+    let memory = had;
+    if (isOurSize(had)) memory = (await this.pelican.hasMods(world.pelican_uuid!)) ? MODDED_MEMORY : PLAIN_MEMORY;
+    // Pelican applies a change at once, and taking memory from a running world could crash it.
+    if (signal === "restart") memory = Math.max(memory, had);
+    if ((signal === "start" || memory > had) && !this.fits(world, memory)) return false;
+    // Counted from the moment it was found to fit, so two worlds cannot both take the last free memory.
+    this.settling.set(world.id, { signal, until: this.now() + SETTLE_MS });
+    this.memory.set(world.id, memory);
     try {
+      if (memory !== had) await this.pelican.setMemory(world.pelican_id!, memory);
+      if (signal === "restart") {
+        await this.signal(world, signal);
+        return true;
+      }
       const guests = this.guests(world);
       await this.pelican.writeFile(world.pelican_uuid!, "whitelist.json", guests);
       this.told.set(world.id, guests);
       if (this.config.proxy) await this.joinProxy(world, this.config.proxy.secret);
       await this.signal(world, "start");
+      return true;
     } catch (e) {
       this.settling.delete(world.id);
       throw e;
@@ -395,12 +412,11 @@ export class Worlds {
     this.db.prepare("UPDATE world_backups SET changed_at = ? WHERE world_id = ? AND changed_at IS NULL").run(this.now(), world.id);
   }
 
-  private fits(world: World) {
-    const memory = (w: World) => findTemplate(w.template)?.memory ?? 0;
+  private fits(world: World, memory: number) {
     const used = this.all()
       .filter((w) => w.id !== world.id && w.phase === "ready" && !["asleep", "restoring", "broken"].includes(this.status(w)))
-      .reduce((sum, w) => sum + memory(w), 0);
-    return used + memory(world) <= this.config.maxAwakeMemory;
+      .reduce((sum, w) => sum + (this.memory.get(w.id) ?? MODDED_MEMORY), 0);
+    return used + memory <= this.config.maxAwakeMemory;
   }
 
   // ---- keeping up with Pelican ----
@@ -465,6 +481,8 @@ export class Worlds {
     const server = servers.get(world.pelican_id);
     if (!server) return this.setPhase(world, "missing");
     const { address, backend } = this.address(world, server);
+    // This answer may be older than a change that was just made.
+    if ((this.settling.get(world.id)?.until ?? 0) <= this.now()) this.memory.set(world.id, server.limits.memory);
 
     if (server.status !== null) {
       if (world.phase === "installing" && server.status === "install_failed") this.setPhase(world, "failed");
@@ -476,7 +494,7 @@ export class Worlds {
       this.setPhase(world, "ready");
       this.seen.set(world.id, { status: "asleep", address, backend });
       // If this fails the world is simply asleep, and can be started by hand.
-      if (this.fits(world)) await this.start(world);
+      await this.start(world);
       return;
     }
     // A server that was reinstalled or restored in Pelican is usable again.

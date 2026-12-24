@@ -5,6 +5,7 @@
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import type { Server } from "./pelican.ts";
 
 interface FakeServer {
   id: number;
@@ -18,6 +19,7 @@ interface FakeServer {
   commands: string[];
   environment: Record<string, string>;
   timer?: NodeJS.Timeout;
+  limits: Server["limits"];
   backupLimit: number;
   backups: FakeBackup[];
   activity: { id: string; event: string }[];
@@ -63,7 +65,7 @@ export async function startFakePelican(options: FakeOptions) {
     object: "server",
     attributes: {
       id: s.id, uuid: s.uuid, identifier: s.uuid.slice(0, 8), external_id: s.external_id, name: s.name,
-      status: s.status, allocation: s.port, feature_limits: { databases: 0, allocations: 0, backups: s.backupLimit },
+      status: s.status, allocation: s.port, limits: s.limits, feature_limits: { databases: 0, allocations: 0, backups: s.backupLimit },
       ...(include && {
         relationships: { allocations: { object: "list", data: [{ object: "allocation", attributes: allocation(s) }] } },
       }),
@@ -93,7 +95,7 @@ export async function startFakePelican(options: FakeOptions) {
     if (port > (to ?? from)) throw new Refusal(400, "No allocations satisfying the requirements were found.");
     const server: FakeServer = {
       id: nextId++, uuid: randomUUID(), external_id: body.external_id ?? null, name: body.name, status: "installing",
-      port, state: "offline", files: new Map(), commands: [], environment: body.environment, backupLimit: body.feature_limits.backups, backups: [], activity: [],
+      port, state: "offline", files: new Map(), commands: [], environment: body.environment, limits: { threads: null, ...body.limits }, backupLimit: body.feature_limits.backups, backups: [], activity: [],
     };
     servers.set(server.id, server);
     later(server, installMs, () => {
@@ -178,7 +180,11 @@ export async function startFakePelican(options: FakeOptions) {
     const one = /^(GET|PATCH) \/api\/application\/servers\/(\d+)(\/build)?$/.exec(route);
     const chosen = one && servers.get(Number(one[2]));
     if (chosen) {
-      if (one[1] === "PATCH" && one[3]) chosen.backupLimit = JSON.parse(text).feature_limits.backups;
+      if (one[1] === "PATCH" && one[3]) {
+        const { feature_limits, limits } = JSON.parse(text);
+        chosen.backupLimit = feature_limits.backups;
+        if (limits) chosen.limits = limits;
+      }
       return describe(chosen, include);
     }
     const client = /^(GET|POST|DELETE) \/api\/client\/servers\/([0-9a-f-]+)\/(.+)$/.exec(route);

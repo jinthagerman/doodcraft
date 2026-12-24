@@ -21,39 +21,7 @@ elif [ "$(limactl list "$VM" --format '{{.Status}}')" != Running ]; then
 fi
 
 echo "== Docker and Wings"
-vm bash -s "$VERSION" <<'INSIDE'
-set -euo pipefail
-if ! command -v docker >/dev/null; then
-  export DEBIAN_FRONTEND=noninteractive
-  apt-get update -qq && apt-get install -y -qq docker.io >/dev/null
-fi
-if ! [ -x /usr/local/bin/wings ]; then
-  arch=$(dpkg --print-architecture)
-  cd "$(mktemp -d)"
-  base=https://github.com/pelican/wings/releases/download/$1
-  curl -fsSLO "$base/wings_linux_$arch"
-  curl -fsSLO "$base/checksums.txt"
-  sha256sum --check --ignore-missing --strict checksums.txt
-  install -m 755 "wings_linux_$arch" /usr/local/bin/wings
-fi
-mkdir -p /etc/pelican
-cat > /etc/systemd/system/wings.service <<'UNIT'
-[Unit]
-Description=Pelican Wings
-After=docker.service
-Requires=docker.service
-
-[Service]
-ExecStart=/usr/local/bin/wings
-Restart=on-failure
-RestartSec=5
-LimitNOFILE=4096
-
-[Install]
-WantedBy=multi-user.target
-UNIT
-systemctl daemon-reload
-INSIDE
+vm bash -s "$VERSION" < game-host/wings.sh
 
 echo "== Panel"
 if ! vm docker inspect panel >/dev/null 2>&1; then
@@ -83,7 +51,7 @@ fi
 echo "== Node, egg and keys"
 IP=$(vm hostname -I | awk '{print $1}')
 RESULT=$(panel sh -c 'cat > /tmp/setup.php && php /tmp/setup.php "$@"; rm -f /tmp/setup.php' - \
-  "$IP" "$FIRST_PORT" "$LAST_PORT" "$WINGS_PORT" < dev/pelican.php)
+  test "$IP" 0.0.0.0 "$FIRST_PORT" "$LAST_PORT" "$WINGS_PORT" new < nas/pelican.php)
 get() { node -p 'JSON.parse(process.argv[1])[process.argv[2]] ?? ""' "$RESULT" "$1"; }
 panel php artisan p:node:configuration "$(get node)" | vm sh -c 'umask 077; cat > /etc/pelican/config.yml'
 vm systemctl enable wings >/dev/null 2>&1
