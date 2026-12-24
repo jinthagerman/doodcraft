@@ -14,6 +14,7 @@ import { openDb } from "../src/db.ts";
 import { type FakeOptions, startFakePelican } from "../src/fake-pelican.ts";
 import { acceptVelocity, escapeProperty, mergeProperties } from "../src/templates.ts";
 import { type Backup, Pelican } from "../src/pelican.ts";
+import { COBBLEMON, LOADERS } from "../src/modpacks.ts";
 import { countPlayers } from "../src/ping.ts";
 import { Players } from "../src/players.ts";
 import { slugify, Worlds } from "../src/worlds.ts";
@@ -173,6 +174,52 @@ test("a world gets more memory when it has mods, and gives it back without them"
   server.limits.memory = 1024;
   await press(one, "start");
   assert.equal(server.limits.memory, 1024);
+});
+
+test("a modpack world gets its pack, says what players need, and only trusts the proxy with the right mod", async () => {
+  const { fake, app, as, until } = await setup({ JOIN_DOMAIN: "mc.example", PROXY_TOKEN: "t".repeat(32), VELOCITY_SECRET: "s3cret" });
+  const alex = await as("Alex", "1111");
+  const { id } = (await alex("POST", "worlds", { name: "Catch", template: "cobblemon" })).data;
+  const world = await until(alex, "Catch", "awake");
+  assert.deepEqual(world.needs, { title: COBBLEMON.title, version: COBBLEMON.version, minecraft: "1.21.1", loader: "NeoForge" });
+  const [server] = [...fake.servers.values()] as [any];
+  assert.equal(server.environment.PACK_URL, COBBLEMON.url);
+  assert.equal(server.limits.memory, 4096);
+  assert.match(server.files.get("config/proxy-compatible-forge.toml"), /^enabled = true\nmode = "MODERN"\nsecret = "s3cret"$/m);
+  assert.match(server.files.get("server.properties"), /^online-mode=false$/m);
+  assert.match(server.files.get("server.properties"), /^white-list=true$/m);
+  assert.equal(server.files.has("config/paper-global.yml"), false);
+
+  await alex("POST", `worlds/${id}/stop`);
+  (app.worlds as any).settling.clear();
+  await until(alex, "Catch", "asleep");
+  const mod = [...server.files.keys()].find((f: string) => f.includes("proxy-compatible"));
+  server.files.delete(mod);
+  assert.equal((await alex("POST", `worlds/${id}/start`)).status, 502);
+  assert.equal(server.state, "offline");
+});
+
+test("a pack that couldn't be installed shows as failed and is never started", async () => {
+  const { fake, as, until } = await setup();
+  fake.spoil = "install";
+  const alex = await as("Alex", "1111");
+  await alex("POST", "worlds", { name: "Catch", template: "cobblemon" });
+  await until(alex, "Catch", "failed");
+  await until(alex, "Catch", "failed");
+  const [server] = [...fake.servers.values()] as [any];
+  assert.equal(server.state, "offline");
+  // Installed again in Pelican, this time with success.
+  server.files.set("launch_args.txt", "-jar x");
+  await until(alex, "Catch", "awake");
+  assert.equal(server.files.get("eula.txt"), "eula=true\n");
+});
+
+test("the proxy mod's other settings survive", () => {
+  const { acceptProxy } = LOADERS.neoforge;
+  const made = acceptProxy('version = 2.0\n\n[forwarding]\n\t#Note\n\tenabled = true\n\tsecret = "old"\n\tapprovedProxyHosts = []\n\n[debug]\n\tenabled = false\n', "new");
+  assert.equal(made, 'version = 2.0\n\n[forwarding]\nenabled = true\nmode = "MODERN"\nsecret = "new"\n\t#Note\n\tapprovedProxyHosts = []\n\n[debug]\n\tenabled = false\n');
+  assert.equal(acceptProxy(made, "new"), made);
+  assert.equal(acceptProxy(""), '[forwarding]\nenabled = false\nmode = "MODERN"\nsecret = ""\n');
 });
 
 test("bad names and duplicates are refused", async () => {

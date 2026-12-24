@@ -21,6 +21,8 @@ export interface World {
   pelican_id: number | null;
   pelican_uuid: string | null;
   created_at: number;
+  /** What players need to join, as JSON (see Needs), or null for a plain world. */
+  needs: string | null;
   /** Since when it may differ from its newest backup, or null. */
   changed_at: number | null;
   saved_at: number | null;
@@ -100,6 +102,10 @@ export function openDb(path: string): Db {
       saving_off INTEGER NOT NULL DEFAULT 0,
       restoring TEXT,
       broken INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS world_packs (
+      world_id INTEGER PRIMARY KEY REFERENCES worlds(id) ON DELETE CASCADE,
+      needs TEXT NOT NULL
     );
     CREATE TRIGGER IF NOT EXISTS world_backups_row AFTER INSERT ON worlds BEGIN
       INSERT INTO world_backups (world_id, changed_at) VALUES (new.id, new.created_at);

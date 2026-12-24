@@ -1,0 +1,155 @@
+# Teaches Pelican to install any modpack in Modrinth's format (.mrpack). Imported by pelican.php each time it runs.
+meta:
+  version: PLCN_v3
+name: Doodcraft Modpack
+author: doodcraft@example.com
+uuid: 6f2b7f0e-6d0c-4c5b-9a53-3b1d5f0c2a71
+description: 'A Minecraft server made from a Modrinth modpack.'
+tags:
+  - minecraft
+features:
+  - pid_limit
+docker_images:
+  'Java 25': 'ghcr.io/pelican-eggs/yolks:java_25'
+  'Java 21': 'ghcr.io/pelican-eggs/yolks:java_21'
+  'Java 17': 'ghcr.io/pelican-eggs/yolks:java_17'
+file_denylist: {  }
+startup_commands:
+  Default: 'java -Xms128M -XX:MaxRAMPercentage=75.0 -Dterminal.jline=false -Dterminal.ansi=true @launch_args.txt'
+config:
+  files:
+    server.properties:
+      parser: properties
+      find:
+        server-ip: ''
+        server-port: '{{server.allocations.default.port}}'
+        query.port: '{{server.allocations.default.port}}'
+  startup:
+    done: ')! For help, type '
+  logs: {  }
+  stop: stop
+scripts:
+  installation:
+    container: 'ghcr.io/pelican-eggs/installers:java_21'
+    entrypoint: bash
+    script: |-
+      #!/bin/bash
+      # Installs PACK_URL into /mnt/server. Running it again replaces the pack's own files and keeps the world.
+      set -euo pipefail
+      exec < /dev/null # nothing may stop to ask a question
+      cd /mnt/server
+      # Not in /tmp, which Pelican keeps too small for a pack. Taken away again however this ends.
+      work=$PWD/.installing
+      rm -rf "$work" launch_args.txt
+      mkdir "$work"
+      trap 'rm -rf "$work"' EXIT
+      export TMPDIR=$work JAVA_TOOL_OPTIONS="-Djava.io.tmpdir=$work"
+      fail() { echo "PROBLEM: $*"; exit 1; }
+
+      # fetch <url> <sha512> <where to>
+      fetch() {
+        curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 -A doodcraft/0.1 -o "$3" "$1" || fail "could not download $1"
+        echo "$2  $3" | sha512sum --check --status || fail "$1 is not the file it should be"
+      }
+      # Pack authors choose these names, so they must not lead out of the server's folder.
+      check_path() {
+        case "/$1/" in *//*|*/../*|*/./*|*\\*) fail "the pack has a file with an odd name: $1" ;; esac
+      }
+
+      echo "Downloading the pack"
+      fetch "$PACK_URL" "$PACK_SHA512" "$work/pack"
+      unzip -p "$work/pack" modrinth.index.json > "$work/index.json"
+      [ "$(jq -r '"\(.formatVersion) \(.game)"' "$work/index.json")" = "1 minecraft" ] || fail "this is not a Minecraft modpack"
+
+      # What the last install put here goes first, or two versions of a mod would end up side by side.
+      if [ -f .pack-files ]; then
+        while IFS= read -r file; do check_path "$file"; rm -f -- "./$file"; done < .pack-files
+      fi
+      : > "$work/list"
+
+      echo "Downloading its mods"
+      # Resource packs and shaders are for players only, even where a pack forgets to say so.
+      jq -r '.files[] | select(.env.server != "unsupported") | select(.path | test("^(resourcepacks|shaderpacks)/") | not)
+        | [.path, .downloads[0], .hashes.sha512] | @tsv' "$work/index.json" > "$work/files"
+      while IFS=$'\t' read -r path url sha512; do
+        check_path "$path"
+        case "$url" in
+          https://cdn.modrinth.com/*|https://github.com/*|https://raw.githubusercontent.com/*|https://gitlab.com/*) ;;
+          *) fail "the pack wants a file from somewhere unusual: $url" ;;
+        esac
+        mkdir -p "./$(dirname "$path")"
+        fetch "$url" "$sha512" "./$path"
+        echo "$path" >> "$work/list"
+      done < "$work/files"
+
+      # Pairs of address and SHA-512, for mods that only the server needs.
+      read -ra extra <<< "${EXTRA_MODS:-}"
+      for ((i = 0; i < ${#extra[@]}; i += 2)); do
+        name=$(basename "${extra[i]}")
+        mkdir -p mods
+        fetch "${extra[i]}" "${extra[i + 1]}" "./mods/$name"
+        echo "mods/$name" >> "$work/list"
+      done
+
+      echo "Copying its settings"
+      mkdir "$work/unpacked"
+      # Starting options for players are not needed here, and can hold whole worlds.
+      unzip -qo "$work/pack" 'overrides/*' 'server-overrides/*' -x 'overrides/config/defaultoptions/*' 'overrides/resourcepacks/*' \
+        'overrides/shaderpacks/*' 'overrides/saves/*' -d "$work/unpacked" || [ $? = 11 ] # 11: one of them is not in this pack
+      for folder in overrides server-overrides; do
+        [ ! -d "$work/unpacked/$folder" ] || cp -R "$work/unpacked/$folder/." .
+      done
+      mv "$work/list" .pack-files
+
+      # Each loader ends up as launch_args.txt, which the start command reads.
+      minecraft=$(jq -r '.dependencies.minecraft' "$work/index.json")
+      loader=$(jq -r '.dependencies | keys[] | select(. != "minecraft")' "$work/index.json")
+      version=$(jq -r --arg loader "$loader" '.dependencies[$loader]' "$work/index.json")
+      echo "Installing $loader $version for Minecraft $minecraft"
+      [[ "$minecraft $version" =~ ^[0-9A-Za-z.+\ -]+$ ]] || fail "the pack asks for an odd version"
+      case "$loader" in
+        neoforge)
+          base="https://maven.neoforged.net/releases/net/neoforged/neoforge/$version/neoforge-$version-installer.jar"
+          fetch "$base" "$(curl -fsSL --proto '=https' "$base.sha512")" "$work/installer.jar"
+          rm -rf libraries
+          java -jar "$work/installer.jar" --installServer . > "$work/log" 2>&1 || { tail -30 "$work/log"; fail "NeoForge could not be installed"; }
+          cp "libraries/net/neoforged/neoforge/$version/unix_args.txt" launch_args.txt
+          rm -f run.sh run.bat user_jvm_args.txt installer.jar.log
+          ;;
+        *) fail "packs for $loader are not supported yet" ;;
+      esac
+      echo "Done"
+variables:
+  -
+    sort: 1
+    name: 'Pack address'
+    description: 'Where to download the .mrpack file.'
+    env_variable: PACK_URL
+    default_value: ''
+    user_viewable: true
+    user_editable: false
+    rules:
+      - required
+      - 'url:https'
+  -
+    sort: 2
+    name: 'Pack SHA-512'
+    description: 'What the pack has to be, so nobody can swap it.'
+    env_variable: PACK_SHA512
+    default_value: ''
+    user_viewable: true
+    user_editable: false
+    rules:
+      - required
+      - 'regex:/^[0-9a-f]{128}$/'
+  -
+    sort: 3
+    name: 'Extra server mods'
+    description: 'Address and SHA-512 of each, all separated by spaces.'
+    env_variable: EXTRA_MODS
+    default_value: ''
+    user_viewable: true
+    user_editable: false
+    rules:
+      - nullable
+      - string

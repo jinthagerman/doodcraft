@@ -3,7 +3,7 @@
 A web page where kids create and run their own Minecraft worlds. It sits in front of a
 [Pelican](https://pelican.dev) panel and keeps the panel's admin key away from the kids' devices.
 
-- **Kids** pick Survival or Creative, name the world and press Create. They can wake any world, and stop or restart their own.
+- **Kids** pick Survival, Creative or Cobblemon, name the world and press Create. They can wake any world, and stop or restart their own.
 - **Parents** can stop or restart every world. Deleting a world is only possible in Pelican.
 - **Friends** are added by Minecraft name, for one world or all of a kid's worlds. Their skin is shown to check it's the
   right person. Someone who tried to join without an invitation shows up on the page, and only a parent can let them in.
@@ -29,7 +29,7 @@ This runs the real app against a pretend Pelican. No Minecraft runs, and nothing
 **[INSTALL.md](INSTALL.md) sets up everything** on a NAS and a game host. To add doodcraft to a Pelican you already have:
 
 1. Install Pelican and Wings on a Linux host.
-2. In Pelican, import the [Paper egg](https://github.com/pelican-eggs/minecraft/tree/main/java/paper) and create
+2. In Pelican, import `nas/modpack-egg.yaml` and the [Paper egg](https://github.com/pelican-eggs/minecraft/tree/main/java/paper) and create
    allocations on the node for the ports in `PORT_RANGE`. Use the host's home network address, or give them an alias.
 3. Make a Pelican user to own the worlds, plus an application key and a client key. `.env.example` says what they need.
 4. Copy `.env.example` to `.env` and fill it in.
@@ -55,6 +55,21 @@ Set `JOIN_DOMAIN`, `PROXY_TOKEN` and `VELOCITY_SECRET`. Each world is switched o
 on only accepts players from the proxy. `game-host/velocity.sh` builds the plugin and runs Velocity with it.
 
 Doodcraft writes each world's whitelist itself, so changes made with Minecraft's `/whitelist` command are lost.
+
+## Modpacks
+
+Cobblemon worlds are made from the official NeoForge modpack on Modrinth. Everyone who joins needs that same pack, which
+Prism can install: Add Instance, then Modrinth. Each world's card names the pack and version. Cobblemon alone is not enough,
+because some of the pack's other mods turn players away who don't have them.
+
+- `nas/modpack-egg.yaml` teaches Pelican to install any `.mrpack` file and checks each download against its SHA-512.
+- `src/modpacks.ts` holds the packs and what each mod loader needs to sit behind the proxy.
+- **Another NeoForge pack:** add it to `src/modpacks.ts` and give it an entry in `src/templates.ts`.
+- **Fabric packs** need a case in the egg's script and an entry in `LOADERS`. Nothing else knows about loaders.
+- **A newer version** only counts for new worlds. There is no button yet to update an existing one.
+
+A modded world wakes in about 25 seconds, close to the 30 after which Minecraft gives up. On a slower machine players are
+told to try again in a few seconds. Its backups are about 400 MB, because they include the mods.
 
 ## Backups
 

@@ -1,5 +1,6 @@
 /** The parts of Pelican Panel 1.x's API that doodcraft uses. */
 import type { Config } from "./config.ts";
+import { fileName, LOADERS, type Modpack } from "./modpacks.ts";
 
 export type Signal = "start" | "stop" | "restart";
 
@@ -41,9 +42,13 @@ interface Item<T> {
   attributes: T;
 }
 
+/** Leaves Java more than the egg's own 95% does. It needs memory beside Minecraft's, and would get killed. */
+const JAVA = "java -Xms128M -XX:MaxRAMPercentage=75.0 -Dterminal.jline=false -Dterminal.ansi=true";
+const MODPACK_EGG = "Doodcraft Modpack";
+
 export class Pelican {
   private config: Config;
-  private eggId?: number;
+  private eggs = new Map<string, number>();
 
   constructor(config: Config) {
     this.config = config;
@@ -78,31 +83,22 @@ export class Pelican {
     return (await (await this.request(method, path, body)).json()) as T;
   }
 
-  private async findEgg(): Promise<number> {
-    if (this.eggId === undefined) {
+  private async findEgg(name: string): Promise<number> {
+    if (!this.eggs.has(name)) {
       const eggs = await this.json<{ data: Item<{ id: number; name: string }>[] }>("GET", "/api/application/eggs");
-      const egg = eggs.data.find((e) => e.attributes.name.toLowerCase() === this.config.egg.toLowerCase());
-      if (!egg) throw new PelicanError(404, `Pelican has no egg named "${this.config.egg}". Import it first.`);
-      this.eggId = egg.attributes.id;
+      const egg = eggs.data.find((e) => e.attributes.name.toLowerCase() === name.toLowerCase());
+      if (!egg) throw new PelicanError(404, `Pelican has no egg named "${name}". Import it first.`);
+      this.eggs.set(name, egg.attributes.id);
     }
-    return this.eggId;
+    return this.eggs.get(name)!;
   }
 
-  async create(world: { externalId: string; name: string; memory: number; disk: number; cpu: number }): Promise<Server> {
+  async create(world: { externalId: string; name: string; memory: number; disk: number; cpu: number; pack?: Modpack }): Promise<Server> {
     const reply = await this.json<Item<Server>>("POST", "/api/application/servers", {
       external_id: world.externalId,
       name: world.name,
       user: this.config.ownerId,
-      egg: await this.findEgg(),
-      environment: {
-        MINECRAFT_VERSION: this.config.minecraftVersion,
-        BUILD_NUMBER: "latest",
-        SERVER_JARFILE: "server.jar",
-        // Paper's download service refuses requests without one.
-        USER_AGENT: "doodcraft/0.1",
-      },
-      // The egg's own command lets Minecraft fill 95% of the memory. Java needs more than the rest, and would get killed.
-      startup: "java -Xms128M -XX:MaxRAMPercentage=75.0 -Dterminal.jline=false -Dterminal.ansi=true -jar {{SERVER_JARFILE}}",
+      ...(world.pack ? await this.modded(world.pack) : await this.plain()),
       limits: { memory: world.memory, swap: 0, disk: world.disk, io: 500, cpu: world.cpu },
       feature_limits: { databases: 0, allocations: 0, backups: 20 },
       deploy: { tags: [], dedicated_ip: false, port_range: [this.config.portRange] },
@@ -110,6 +106,30 @@ export class Pelican {
       start_on_completion: false,
     });
     return reply.attributes;
+  }
+
+  private async plain() {
+    return {
+      egg: await this.findEgg(this.config.egg),
+      startup: `${JAVA} -jar {{SERVER_JARFILE}}`,
+      environment: {
+        MINECRAFT_VERSION: this.config.minecraftVersion,
+        BUILD_NUMBER: "latest",
+        SERVER_JARFILE: "server.jar",
+        // Paper's download service refuses requests without one.
+        USER_AGENT: "doodcraft/0.1",
+      },
+    };
+  }
+
+  private async modded(pack: Modpack) {
+    const { proxyMod } = LOADERS[pack.loader];
+    return {
+      egg: await this.findEgg(MODPACK_EGG),
+      startup: `${JAVA} @launch_args.txt`,
+      docker_image: `ghcr.io/pelican-eggs/yolks:java_${pack.java}`,
+      environment: { PACK_URL: pack.url, PACK_SHA512: pack.sha512, EXTRA_MODS: `${proxyMod.url} ${proxyMod.sha512}` },
+    };
   }
 
   /** The server made for this external id, or undefined if there is none. */
@@ -154,6 +174,10 @@ export class Pelican {
   private async names(uuid: string, directory: string): Promise<string[]> {
     const path = `/api/client/servers/${uuid}/files/list?directory=${encodeURIComponent(directory)}`;
     return (await this.json<{ data: Item<{ name: string }>[] }>("GET", path)).data.map((f) => f.attributes.name);
+  }
+
+  async hasMod(uuid: string, url: string): Promise<boolean> {
+    return (await this.names(uuid, "/mods/")).includes(fileName(url));
   }
 
   /** Whether anything is installed in its mods or plugins folder. */

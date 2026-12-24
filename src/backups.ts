@@ -13,7 +13,9 @@ const LIMIT = 20; // thin() keeps at most 17
 const AUTOMATIC = "Doodcraft: automatic";
 const BEFORE = "Doodcraft: before going back";
 // Paper makes these again from server.jar and cache/.
-const IGNORED = ["/libraries/", "/versions/", "/logs/", "/crash-reports/", "/.cache/"].join("\n");
+const IGNORED = ["/logs/", "/crash-reports/", "/.cache/"];
+/** Paper downloads these again. A modded server doesn't, and could not start without them. */
+const IGNORED_PLAIN = [...IGNORED, "/libraries/", "/versions/"];
 
 export interface BackupView {
   id: string;
@@ -126,7 +128,7 @@ export class Backups {
           await this.pelican.command(uuid, "save-all flush");
           await sleep(this.flushMs);
         }
-        made = await this.pelican.startBackup(uuid, name, IGNORED);
+        made = await this.pelican.startBackup(uuid, name, (world.needs ? IGNORED : IGNORED_PLAIN).join("\n"));
         for (let failures = 0; !made.completed_at; ) {
           if (this.now() - Date.parse(made.created_at) > STUCK_MS) throw new Error("it never finished");
           await sleep(this.pollMs);

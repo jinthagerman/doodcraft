@@ -30,6 +30,8 @@ if (!Egg::where('name', 'Paper')->exists()) {
     $app->make(EggImporterService::class)
         ->fromUrl('https://raw.githubusercontent.com/pelican-eggs/minecraft/refs/heads/main/java/paper/egg-paper.yaml');
 }
+// Doodcraft's own. Importing it again updates it.
+$app->make(EggImporterService::class)->fromContent(file_get_contents(__DIR__ . '/modpack-egg.yaml'));
 $node = Node::where('name', $name)->first() ?? Node::create([
     'name' => $name, 'description' => '', 'scheme' => 'http', 'fqdn' => $ip, 'public' => 1, 'behind_proxy' => 0,
     'maintenance_mode' => 0, 'memory' => 0, 'memory_overallocate' => -1, 'disk' => 0, 'disk_overallocate' => -1,

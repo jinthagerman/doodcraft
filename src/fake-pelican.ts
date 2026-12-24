@@ -58,7 +58,7 @@ export async function startFakePelican(options: FakeOptions) {
   const servers = new Map<number, FakeServer>();
   let nextId = 1;
   /** Tests set this to break things: called before each request. */
-  const fake = { url: "", servers, beforeReply: undefined as ((route: string) => void | "drop" | "drop-after") | undefined, spoil: undefined as "backup" | "restore" | undefined, close };
+  const fake = { url: "", servers, beforeReply: undefined as ((route: string) => void | "drop" | "drop-after") | undefined, spoil: undefined as "backup" | "restore" | "install" | undefined, close };
 
   const allocation = (s: FakeServer) => ({ id: s.port, ip: "127.0.0.1", alias: null, port: s.port, notes: null, assigned: true });
   const describe = (s: FakeServer, include: boolean) => ({
@@ -84,9 +84,10 @@ export async function startFakePelican(options: FakeOptions) {
     }
     for (const key of ["databases", "backups"]) if (body.feature_limits?.[key] === undefined) missing.push(`feature_limits.${key}`);
     for (const key of ["tags", "dedicated_ip", "port_range"]) if (body.deploy?.[key] === undefined) missing.push(`deploy.${key}`);
-    if (!body.environment?.USER_AGENT) missing.push("environment.USER_AGENT");
+    const needed = body.egg === 2 ? ["PACK_URL", "PACK_SHA512"] : ["USER_AGENT"];
+    for (const key of needed) if (!body.environment?.[key]) missing.push(`environment.${key}`);
     if (missing.length) throw new Refusal(422, `Required: ${missing.join(", ")}`);
-    if (body.egg !== 1) throw new Refusal(422, "The selected egg is invalid.");
+    if (![1, 2].includes(body.egg)) throw new Refusal(422, "The selected egg is invalid.");
     const all = [...servers.values()];
     if (all.some((s) => s.external_id === body.external_id)) throw new Refusal(422, "The external id has already been taken.");
     const [from, to] = String(body.deploy.port_range[0]).split("-").map(Number) as [number, number];
@@ -100,7 +101,11 @@ export async function startFakePelican(options: FakeOptions) {
     servers.set(server.id, server);
     later(server, installMs, () => {
       server.status = null;
-      server.files.set("server.properties", "#Minecraft server properties\ngamemode=survival\nserver-port=25565\nmotd=A Minecraft Server\n");
+      if (body.egg === 2) {
+        server.files.set("mods/Pack.jar", "");
+        if (fake.spoil !== "install") server.files.set("launch_args.txt", "-jar x");
+        for (const mod of body.environment.EXTRA_MODS.split(" ").filter((s: string) => s.startsWith("https:"))) server.files.set(`mods/${mod.split("/").pop()}`, "");
+      } else server.files.set("server.properties", "#Minecraft server properties\ngamemode=survival\nserver-port=25565\nmotd=A Minecraft Server\n");
     });
     return server;
   }
@@ -160,7 +165,7 @@ export async function startFakePelican(options: FakeOptions) {
     if (auth !== `Bearer ${isApp ? options.appKey : options.clientKey}`) throw new Refusal(401, "Unauthenticated.");
     const include = url.searchParams.get("include") === "allocations";
 
-    if (route === "GET /api/application/eggs") return { object: "list", data: [{ object: "egg", attributes: { id: 1, name: "Paper" } }] };
+    if (route === "GET /api/application/eggs") return { object: "list", data: ["Paper", "Doodcraft Modpack"].map((name, i) => ({ object: "egg", attributes: { id: i + 1, name } })) };
     if (route === "POST /api/application/servers") return describe(create(JSON.parse(text)), include);
     if (route === "GET /api/application/servers") {
       const size = Number(url.searchParams.get("per_page") ?? 50);

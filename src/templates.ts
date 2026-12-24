@@ -1,3 +1,5 @@
+import { COBBLEMON, type Modpack } from "./modpacks.ts";
+
 export interface Template {
   id: string;
   title: string;
@@ -5,6 +7,8 @@ export interface Template {
   disk: number; // MB
   cpu: number; // 100 = one core
   properties: Record<string, string>;
+  /** Without one it is a plain Paper world. */
+  pack?: Modpack;
 }
 
 /** MB for a plain world, and for one with mods or plugins. Decided each time it starts. */
@@ -30,6 +34,17 @@ export const templates: Template[] = [
     title: "Creative",
     blurb: "Unlimited blocks, and you can fly.",
     properties: { gamemode: "creative", "force-gamemode": "true", difficulty: "peaceful" },
+  },
+  {
+    id: "cobblemon",
+    title: "Cobblemon",
+    blurb: "Catch, train and battle Pokémon. Everyone who joins needs the Cobblemon pack.",
+    // It takes about half a minute to wake with two cores, and Minecraft stops waiting after that.
+    disk: 20480,
+    cpu: 400,
+    // Without allow-flight, players riding something that flies get thrown out.
+    properties: { gamemode: "survival", difficulty: "normal", "allow-flight": "true" },
+    pack: COBBLEMON,
   },
 ];
 

@@ -195,6 +195,7 @@ function worldCard(world, reload) {
       el("h3", { textContent: world.name }),
       el("span", { className: `status ${world.status}`, textContent: STATUS[world.status] })),
     el("p", { className: "soft", textContent: `${world.template} · made by ${world.owner}` }),
+    world.needs ? el("p", { className: "soft" }, "To join, get ", el("strong", { textContent: `${world.needs.title} ${world.needs.version}` }), " in Prism (under Modrinth).") : null,
     world.backup ? el("p", { className: "soft", textContent: world.backup.at ? `Last backup: ${when(world.backup.at)}` : "Not backed up yet" }) : null,
     world.backup?.failed ? el("p", { className: "failed", textContent: "The last try at a backup didn't work. Look in Pelican if this stays." }) : null,
     HINT[world.status] ? el("p", { textContent: HINT[world.status] }) : null,

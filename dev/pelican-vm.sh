@@ -50,8 +50,9 @@ fi
 
 echo "== Node, egg and keys"
 IP=$(vm hostname -I | awk '{print $1}')
-RESULT=$(panel sh -c 'cat > /tmp/setup.php && php /tmp/setup.php "$@"; rm -f /tmp/setup.php' - \
-  test "$IP" 0.0.0.0 "$FIRST_PORT" "$LAST_PORT" "$WINGS_PORT" new < nas/pelican.php)
+RESULT=$(tar --no-xattrs -cf - -C nas pelican.php modpack-egg.yaml |
+  panel sh -c 'mkdir -p /tmp/setup && tar -xof - -C /tmp/setup && php /tmp/setup/pelican.php "$@"; rm -rf /tmp/setup' - \
+  test "$IP" 0.0.0.0 "$FIRST_PORT" "$LAST_PORT" "$WINGS_PORT" new)
 get() { node -p 'JSON.parse(process.argv[1])[process.argv[2]] ?? ""' "$RESULT" "$1"; }
 panel php artisan p:node:configuration "$(get node)" | vm sh -c 'umask 077; cat > /etc/pelican/config.yml'
 vm systemctl enable wings >/dev/null 2>&1

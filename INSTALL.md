@@ -59,6 +59,7 @@ In Container Manager, open the `doodcraft` container's terminal, create one runn
     npm run user -- Dana parent
 
 Then create a world at `http://NAS_IP:8080`, and add your own Minecraft name under Friends.
+To join a Cobblemon world, install the pack named on its card in Prism.
 
 ## 6. Joining
 

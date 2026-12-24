@@ -2,6 +2,7 @@ import type { Config } from "./config.ts";
 import type { Db, User, World } from "./db.ts";
 import { UserError } from "./errors.ts";
 import { guestList, recordKnock } from "./friends.ts";
+import { LOADERS, type Needs } from "./modpacks.ts";
 import { countPlayers } from "./ping.ts";
 import { type Pelican, PelicanError, type Server, type Signal } from "./pelican.ts";
 import { acceptVelocity, escapeProperty, findTemplate, isOurSize, mergeProperties, MODDED_MEMORY, PLAIN_MEMORY } from "./templates.ts";
@@ -12,6 +13,8 @@ export interface WorldView {
   id: number;
   name: string;
   template: string;
+  /** The pack and version players need, for a modded world. */
+  needs: { title: string; version: string; minecraft: string; loader: string } | null;
   owner: string;
   status: Status;
   address: string | null;
@@ -70,6 +73,8 @@ export const slugify = (name: string) =>
     .slice(0, 32)
     .replace(/-+$/, "");
 
+const describeNeeds = (n: Needs) => ({ title: n.title, version: n.version, minecraft: n.minecraft, loader: LOADERS[n.loader].title });
+
 const externalId = (world: World) => `doodcraft-${world.slug}-${world.created_at}`;
 
 export class Worlds {
@@ -107,8 +112,9 @@ export class Worlds {
 
   all(): World[] {
     return this.db
-      .prepare(`SELECT w.*, b.*, u.name AS owner FROM worlds w
-         JOIN users u ON u.id = w.owner_id JOIN world_backups b ON b.world_id = w.id ORDER BY w.name COLLATE NOCASE`)
+      .prepare(`SELECT w.*, b.*, p.needs, u.name AS owner FROM worlds w
+         JOIN users u ON u.id = w.owner_id JOIN world_backups b ON b.world_id = w.id
+         LEFT JOIN world_packs p ON p.world_id = w.id ORDER BY w.name COLLATE NOCASE`)
       .all() as unknown as World[];
   }
 
@@ -148,6 +154,7 @@ export class Worlds {
       id: world.id,
       name: world.name,
       template: findTemplate(world.template)?.title ?? world.template,
+      needs: world.needs ? describeNeeds(JSON.parse(world.needs)) : null,
       owner: world.owner,
       status,
       address: this.seen.get(world.id)?.address ?? null,
@@ -199,11 +206,18 @@ export class Worlds {
       const { lastInsertRowid } = this.db
         .prepare("INSERT INTO worlds (name, slug, template, owner_id, phase, created_at) VALUES (?, ?, ?, ?, 'creating', ?)")
         .run(name, slug, template.id, user.id, this.now());
+      const { disk, cpu, pack } = template;
+      if (pack) {
+        const { title, version, minecraft, loader } = pack;
+        this.db
+          .prepare("INSERT INTO world_packs (world_id, needs) VALUES (?, ?)")
+          .run(lastInsertRowid, JSON.stringify({ title, version, minecraft, loader } satisfies Needs));
+      }
       const world = this.get(Number(lastInsertRowid));
       this.inFlight.add(world.id);
       try {
-        const { disk, cpu } = template;
-        this.adopt(world, await this.pelican.create({ externalId: externalId(world), name, memory: PLAIN_MEMORY, disk, cpu }));
+        const memory = pack ? MODDED_MEMORY : PLAIN_MEMORY;
+        this.adopt(world, await this.pelican.create({ externalId: externalId(world), name, memory, disk, cpu, pack }));
       } catch (e) {
         console.error(`creating ${slug}:`, (e as Error).message);
         if (e instanceof PelicanError && e.status >= 400 && e.status < 500) {
@@ -386,7 +400,11 @@ export class Worlds {
       if (text !== old) await this.pelican.writeFile(world.pelican_uuid!, file, text);
     };
     // In this order: without its own sign-in check, the world must already refuse everyone but the proxy.
-    await change(PAPER_CONFIG, (text) => acceptVelocity(text, secret));
+    if (world.needs) {
+      const { proxyMod, proxyConfig, acceptProxy } = LOADERS[(JSON.parse(world.needs) as Needs).loader];
+      if (!(await this.pelican.hasMod(world.pelican_uuid!, proxyMod.url))) throw new Error("the mod that trusts the proxy is missing");
+      await change(proxyConfig, (text) => acceptProxy(text, secret));
+    } else await change(PAPER_CONFIG, (text) => acceptVelocity(text, secret));
     await change("server.properties", (text) =>
       mergeProperties(text, { "online-mode": "false", ...GUESTS_ONLY }),
     );
@@ -489,7 +507,10 @@ export class Worlds {
       this.seen.set(world.id, { status: "unknown", address });
       return;
     }
-    if (world.phase === "installing") {
+    // A failed one can be installed again in Pelican, and then needs the same setting up.
+    if (world.phase === "installing" || world.phase === "failed") {
+      // Pelican calls it installed however the script ended. This file is the last thing it makes.
+      if (world.needs && !(await this.pelican.readFile(world.pelican_uuid!, "launch_args.txt"))) return this.setPhase(world, "failed");
       await this.configure(world);
       this.setPhase(world, "ready");
       this.seen.set(world.id, { status: "asleep", address, backend });
@@ -497,7 +518,7 @@ export class Worlds {
       await this.start(world);
       return;
     }
-    // A server that was reinstalled or restored in Pelican is usable again.
+    // A server that was restored in Pelican is usable again.
     if (world.phase !== "ready") this.setPhase(world, "ready");
     const state = await this.pelican.state(world.pelican_uuid!);
     this.seen.set(world.id, { status: FROM_PELICAN[state] ?? "unknown", address, backend });
@@ -513,6 +534,10 @@ export class Worlds {
     const settings = { ...findTemplate(world.template)?.properties, motd: escapeProperty(world.name), ...GUESTS_ONLY };
     await this.pelican.writeFile(uuid, "server.properties", mergeProperties(old, settings));
     await this.pelican.writeFile(uuid, "eula.txt", "eula=true\n");
+    if (world.needs && !this.config.proxy) {
+      const { proxyConfig, acceptProxy } = LOADERS[(JSON.parse(world.needs) as Needs).loader];
+      await this.pelican.writeFile(uuid, proxyConfig, acceptProxy(""));
+    }
   }
 
   private address(world: World, server: Server): Omit<Seen, "status"> {
