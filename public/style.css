@@ -11,6 +11,7 @@ h1 { font-size: 30px; margin: 0; }
 h2 { font-size: 22px; margin: 36px 0 12px; }
 h3 { font-size: 21px; margin: 0; overflow-wrap: anywhere; }
 p { margin: 4px 0; }
+p + .card { margin-top: 12px; }
 .soft { color: var(--soft); font-size: 16px; }
 .row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
 .between { justify-content: space-between; }
@@ -30,9 +31,9 @@ label { display: block; font-weight: 600; margin: 16px 0 6px; }
 .status { font-weight: 600; white-space: nowrap; }
 .status::before { content: ""; display: inline-block; width: 12px; height: 12px; border-radius: 50%; background: currentColor; margin-right: 8px; }
 .awake { color: var(--green); }
-.building, .waking, .stopping { color: var(--yellow); }
+.building, .waking, .stopping, .restoring { color: var(--yellow); }
 .asleep, .unknown { color: var(--soft); }
-.failed, .missing { color: var(--red); }
+.failed, .missing, .broken { color: var(--red); }
 code { background: #0f1612; border-radius: 6px; padding: 4px 9px; user-select: all; overflow-wrap: anywhere; }
 #notice { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 32px);
   margin: 0; padding: 12px 18px; border-radius: 10px; background: #fff; color: #17201b; font-weight: 600; }

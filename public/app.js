@@ -3,11 +3,14 @@ const notice = document.getElementById("notice");
 const STATUS = {
   building: "Being built", asleep: "Asleep", waking: "Waking up", awake: "Awake",
   stopping: "Going to sleep", failed: "Didn't work", missing: "Gone", unknown: "Not sure",
+  restoring: "Going back", broken: "Needs a parent",
 };
 const HINT = {
   building: "This takes a minute or two. It wakes up by itself when it's done.",
   failed: "Something went wrong while building it. Ask a parent to look in Pelican.",
   missing: "Its server was deleted in Pelican.",
+  restoring: "It is being put back to an older backup.",
+  broken: "Going back to a backup didn't work. A parent can try again or pick another one under Backups.",
 };
 const ACTION = { start: "Wake up", stop: "Put to sleep", restart: "Restart" };
 
@@ -185,16 +188,52 @@ function worldCard(world, reload) {
       }),
     });
   const buttons = world.actions.map((a) => act(ACTION[a], "POST", `worlds/${world.id}/${a}`, a === "start"));
+  if (world.backup) buttons.push(el("button", { textContent: "Backups", onclick: (e) => press(e.currentTarget, () => showBackups(world)) }));
   if (world.canRemove) buttons.push(act("Take off the list", "DELETE", `worlds/${world.id}`));
   return el("section", { className: "card", tabIndex: -1 },
     el("div", { className: "row between" },
       el("h3", { textContent: world.name }),
       el("span", { className: `status ${world.status}`, textContent: STATUS[world.status] })),
     el("p", { className: "soft", textContent: `${world.template} · made by ${world.owner}` }),
+    world.backup ? el("p", { className: "soft", textContent: world.backup.at ? `Last backup: ${when(world.backup.at)}` : "Not backed up yet" }) : null,
+    world.backup?.failed ? el("p", { className: "failed", textContent: "The last try at a backup didn't work. Look in Pelican if this stays." }) : null,
     HINT[world.status] ? el("p", { textContent: HINT[world.status] }) : null,
     world.address && world.status === "awake"
       ? el("p", {}, "Join in Minecraft: ", el("code", { textContent: world.address })) : null,
     buttons.length ? el("div", { className: "row", style: "margin-top: 12px" }, ...buttons) : null,
+  );
+}
+
+const when = (at) => new Date(at).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+
+// ---- backups, for parents ----
+
+async function showBackups({ id }) {
+  const [me, { worlds }, backups] = await Promise.all([api("GET", "me"), api("GET", "worlds"), api("GET", `worlds/${id}/backups`)]);
+  const world = worlds.find((w) => w.id === id);
+  if (!world) return showHome();
+  const { bar } = header(me, "backups");
+  const ready = world.status === "asleep" || world.status === "broken";
+  clearInterval(poll);
+  app.replaceChildren(
+    bar,
+    el("h2", { textContent: `Backups of ${world.name}` }),
+    el("p", { textContent: "Going back undoes everything built since then, for everyone. How the world is now is backed up first." }),
+    ...(ready ? [] : [el("p", { className: "card", textContent: "Put the world to sleep before going back." })]),
+    ...backups.map((b) => {
+      const go = sureButton("Go back to this", "Really go back?", async () => {
+        say("Getting ready. This can take a minute.");
+        await api("POST", `worlds/${id}/backups/${b.id}`);
+        await showHome();
+        say(`${world.name} is going back to ${when(b.at)}.`);
+      });
+      go.hidden = !ready;
+      return el("section", { className: "card row between" },
+        el("div", {}, el("h3", { textContent: when(b.at) }),
+          el("p", { className: "soft", textContent: `${b.before ? "Made before going back · " : ""}${Math.ceil(b.bytes / 1e6)} MB` })),
+        go);
+    }),
+    ...(backups.length ? [] : [el("p", { className: "soft", textContent: "None yet. The first one is made when the world goes to sleep." })]),
   );
 }
 

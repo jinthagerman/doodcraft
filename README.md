@@ -11,6 +11,8 @@ A web page where kids create and run their own Minecraft worlds. It sits in fron
 - **Limits** cap how many worlds each kid has and how much memory all awake worlds use together.
 - **Empty worlds** go to sleep after 15 minutes. `IDLE_MINUTES` changes that. If a world can't say how many people are
   playing, it is left alone.
+- **Backups** are made whenever a world goes to sleep after being used, and every 6 hours while it stays awake. Parents can
+  put a world back from the page.
 
 ## Try it
 
@@ -49,6 +51,19 @@ Set `JOIN_DOMAIN`, `PROXY_TOKEN` and `VELOCITY_SECRET`. Each world is switched o
 on only accepts players from the proxy. `dev/velocity-vm.sh` shows how to build the plugin and run Velocity with it.
 
 Doodcraft writes each world's whitelist itself, so changes made with Minecraft's `/whitelist` command are lost.
+
+## Backups
+
+Pelican makes and stores the backups; doodcraft decides when, and keeps the last 3, one a day for 7 days and one a week for
+4 weeks. Backups made by hand in Pelican are never deleted. A backup of a new world is about 120 MB, mostly Minecraft itself.
+
+Going back replaces all of a world's files. The world has to be asleep, and is backed up as it is first, so it can be undone.
+If Pelican says it failed, the world can't be started until going back to some backup works. Otherwise Minecraft might fill
+the gaps with new, empty land.
+
+**These backups do not survive a broken disk.** By default they are on the same disk as the worlds, and deleting a server in
+Pelican deletes its backups too. Point `backup_directory` in Wings' `config.yml` at another disk, or add S3 storage in Pelican.
+Doodcraft's own people and guest lists, in `DATABASE`, are not included.
 
 ## Test against a real Pelican
 

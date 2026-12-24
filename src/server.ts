@@ -4,6 +4,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { type Auth, SESSION_SECONDS } from "./auth.ts";
 import type { User } from "./db.ts";
 import { UserError } from "./errors.ts";
+import type { Backups } from "./backups.ts";
 import type { Friends } from "./friends.ts";
 import type { Signal } from "./pelican.ts";
 import { isUuid, type Players } from "./players.ts";
@@ -45,7 +46,7 @@ const done = async (task: unknown) => {
   return {};
 };
 
-export function makeServer(auth: Auth, worlds: Worlds, friends: Friends, players: Players, proxyToken?: string) {
+export function makeServer(auth: Auth, worlds: Worlds, friends: Friends, backups: Backups, players: Players, proxyToken?: string) {
   const setCookie = (res: ServerResponse, token: string, seconds: number) =>
     res.setHeader("Set-Cookie", `${COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${seconds}`);
 
@@ -88,6 +89,10 @@ export function makeServer(auth: Auth, worlds: Worlds, friends: Friends, players
       await worlds.remove(user, Number(match[1]));
       return {};
     }
+
+    const copies = /^(GET|POST) \/api\/worlds\/(\d+)\/backups(?:\/([0-9a-f-]+))?$/.exec(route);
+    if (copies?.[1] === "GET" && !copies[3]) return backups.list(user, Number(copies[2]));
+    if (copies?.[1] === "POST" && copies[3]) return done(backups.restore(user, Number(copies[2]), copies[3]));
 
     const text = (key: string) => String(body[key] ?? "");
     const skin = /^GET \/api\/skins\/([0-9a-f-]+)$/.exec(route)?.[1];

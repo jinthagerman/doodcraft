@@ -21,6 +21,16 @@ export interface World {
   pelican_id: number | null;
   pelican_uuid: string | null;
   created_at: number;
+  /** Since when it may differ from its newest backup, or null. */
+  changed_at: number | null;
+  saved_at: number | null;
+  backup_failed: number;
+  /** Saving is paused in the running world while it is copied. */
+  saving_off: number;
+  /** Going back to a backup: when that began, and the id of Pelican's last answer about an earlier time. */
+  restoring: string | null;
+  /** Going back went wrong, so its files may be incomplete. */
+  broken: number;
 }
 
 export type Db = DatabaseSync;
@@ -82,6 +92,19 @@ export function openDb(path: string): Db {
       asked INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (world_id, uuid)
     );
+    CREATE TABLE IF NOT EXISTS world_backups (
+      world_id INTEGER PRIMARY KEY REFERENCES worlds(id) ON DELETE CASCADE,
+      changed_at INTEGER,
+      saved_at INTEGER,
+      backup_failed INTEGER NOT NULL DEFAULT 0,
+      saving_off INTEGER NOT NULL DEFAULT 0,
+      restoring TEXT,
+      broken INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TRIGGER IF NOT EXISTS world_backups_row AFTER INSERT ON worlds BEGIN
+      INSERT INTO world_backups (world_id, changed_at) VALUES (new.id, new.created_at);
+    END;
+    INSERT OR IGNORE INTO world_backups (world_id, changed_at) SELECT id, created_at FROM worlds;
   `);
   return db;
 }

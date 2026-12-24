@@ -10,9 +10,21 @@ export interface Server {
   /** null once installed; otherwise installing, install_failed, suspended, ... */
   status: string | null;
   allocation: number | null;
+  feature_limits: { databases: number; allocations: number; backups: number };
   relationships?: {
     allocations?: { data: { attributes: { id: number; ip: string; alias: string | null; port: number } }[] };
   };
+}
+
+export interface Backup {
+  uuid: string;
+  name: string;
+  is_successful: boolean;
+  is_locked: boolean;
+  bytes: number;
+  created_at: string;
+  /** null while it is being made. */
+  completed_at: string | null;
 }
 
 export class PelicanError extends Error {
@@ -89,7 +101,7 @@ export class Pelican {
         USER_AGENT: "doodcraft/0.1",
       },
       limits: { memory: world.memory, swap: 0, disk: world.disk, io: 500, cpu: world.cpu },
-      feature_limits: { databases: 0, allocations: 0, backups: 3 },
+      feature_limits: { databases: 0, allocations: 0, backups: 20 },
       deploy: { tags: [], dedicated_ip: false, port_range: [this.config.portRange] },
       // The settings files have to be written before the first start.
       start_on_completion: false,
@@ -153,5 +165,45 @@ export class Pelican {
   async writeFile(uuid: string, file: string, text: string) {
     const path = `/api/client/servers/${uuid}/files/write?file=${encodeURIComponent(file)}`;
     await this.request("POST", path, undefined, text);
+  }
+
+  /** Worlds made in an older doodcraft, or by hand, may keep fewer. */
+  async allowBackups(id: number, count: number) {
+    const { attributes } = await this.json<Item<Server>>("GET", `/api/application/servers/${id}`);
+    if (attributes.feature_limits.backups >= count) return;
+    await this.request("PATCH", `/api/application/servers/${id}/build`, {
+      allocation: attributes.allocation,
+      feature_limits: { ...attributes.feature_limits, backups: count },
+    });
+  }
+
+  async backups(uuid: string): Promise<Backup[]> {
+    const reply = await this.json<{ data: Item<Backup>[] }>("GET", `/api/client/servers/${uuid}/backups?per_page=50`);
+    return reply.data.map((d) => d.attributes);
+  }
+
+  async backup(uuid: string, backup: string): Promise<Backup> {
+    return (await this.json<Item<Backup>>("GET", `/api/client/servers/${uuid}/backups/${backup}`)).attributes;
+  }
+
+  async startBackup(uuid: string, name: string, ignored: string): Promise<Backup> {
+    return (await this.json<Item<Backup>>("POST", `/api/client/servers/${uuid}/backups`, { name, ignored })).attributes;
+  }
+
+  async deleteBackup(uuid: string, backup: string) {
+    await this.request("DELETE", `/api/client/servers/${uuid}/backups/${backup}`);
+  }
+
+  /** Replace everything in the server's folder. Pelican first checks that the whole backup can be read. */
+  async restore(uuid: string, backup: string) {
+    await this.request("POST", `/api/client/servers/${uuid}/backups/${backup}/restore`, { truncate: true });
+  }
+
+  /** How the last finished restore went. */
+  async lastRestore(uuid: string): Promise<{ id: string; worked: boolean } | undefined> {
+    const path = `/api/client/servers/${uuid}/activity?sort=-timestamp&filter[event]=server:backup.restore-`;
+    const { data } = await this.json<{ data: Item<{ id: string; event: string }>[] }>("GET", path);
+    const last = data.map((d) => d.attributes).find((a) => /restore-(complete|failed)$/.test(a.event));
+    return last && { id: last.id, worked: last.event.endsWith("complete") };
   }
 }

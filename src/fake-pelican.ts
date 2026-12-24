@@ -18,6 +18,20 @@ interface FakeServer {
   commands: string[];
   environment: Record<string, string>;
   timer?: NodeJS.Timeout;
+  backupLimit: number;
+  backups: FakeBackup[];
+  activity: { id: string; event: string }[];
+}
+
+interface FakeBackup {
+  uuid: string;
+  name: string;
+  is_successful: boolean;
+  is_locked: boolean;
+  bytes: number;
+  created_at: string;
+  completed_at: string | null;
+  files: Map<string, string>;
 }
 
 export interface FakeOptions {
@@ -26,6 +40,7 @@ export interface FakeOptions {
   installMs?: number;
   startMs?: number;
   stopMs?: number;
+  backupMs?: number;
 }
 
 class Refusal extends Error {
@@ -37,18 +52,18 @@ class Refusal extends Error {
 }
 
 export async function startFakePelican(options: FakeOptions) {
-  const { installMs = 6_000, startMs = 5_000, stopMs = 2_000 } = options;
+  const { installMs = 6_000, startMs = 5_000, stopMs = 2_000, backupMs = 1_500 } = options;
   const servers = new Map<number, FakeServer>();
   let nextId = 1;
   /** Tests set this to break things: called before each request. */
-  const fake = { url: "", servers, beforeReply: undefined as ((route: string) => void | "drop" | "drop-after") | undefined, close };
+  const fake = { url: "", servers, beforeReply: undefined as ((route: string) => void | "drop" | "drop-after") | undefined, spoil: undefined as "backup" | "restore" | undefined, close };
 
   const allocation = (s: FakeServer) => ({ id: s.port, ip: "127.0.0.1", alias: null, port: s.port, notes: null, assigned: true });
   const describe = (s: FakeServer, include: boolean) => ({
     object: "server",
     attributes: {
       id: s.id, uuid: s.uuid, identifier: s.uuid.slice(0, 8), external_id: s.external_id, name: s.name,
-      status: s.status, allocation: s.port,
+      status: s.status, allocation: s.port, feature_limits: { databases: 0, allocations: 0, backups: s.backupLimit },
       ...(include && {
         relationships: { allocations: { object: "list", data: [{ object: "allocation", attributes: allocation(s) }] } },
       }),
@@ -78,7 +93,7 @@ export async function startFakePelican(options: FakeOptions) {
     if (port > (to ?? from)) throw new Refusal(400, "No allocations satisfying the requirements were found.");
     const server: FakeServer = {
       id: nextId++, uuid: randomUUID(), external_id: body.external_id ?? null, name: body.name, status: "installing",
-      port, state: "offline", files: new Map(), commands: [], environment: body.environment,
+      port, state: "offline", files: new Map(), commands: [], environment: body.environment, backupLimit: body.feature_limits.backups, backups: [], activity: [],
     };
     servers.set(server.id, server);
     later(server, installMs, () => {
@@ -109,6 +124,34 @@ export async function startFakePelican(options: FakeOptions) {
     return [...names].map((name) => ({ object: "file_object", attributes: { name } }));
   }
 
+  function backUp(server: FakeServer, name: string) {
+    if (server.backups.filter((b) => b.is_successful || !b.completed_at).length >= server.backupLimit) throw new Refusal(400, "Too many backups.");
+    const backup: FakeBackup = {
+      uuid: randomUUID(), name, is_successful: false, is_locked: false, bytes: 0, created_at: new Date().toISOString(),
+      completed_at: null, files: new Map(server.files),
+    };
+    server.backups.push(backup);
+    setTimeout(() => {
+      backup.is_successful = fake.spoil !== "backup";
+      backup.bytes = backup.is_successful ? 60_000_000 : 0;
+      backup.completed_at = new Date().toISOString();
+    }, backupMs).unref();
+    return backup;
+  }
+
+  function restore(server: FakeServer, backup: FakeBackup) {
+    server.status = "restoring_backup";
+    server.files.clear();
+    setTimeout(() => {
+      const worked = fake.spoil !== "restore";
+      if (worked) server.files = new Map(backup.files);
+      server.activity.unshift({ id: randomUUID(), event: `server:backup.restore-${worked ? "complete" : "failed"}` });
+      server.status = null;
+    }, backupMs).unref();
+  }
+
+  const showBackup = ({ files, ...attributes }: FakeBackup) => ({ object: "backup", attributes });
+
   function handle(method: string, url: URL, auth: string | undefined, text: string): unknown {
     const route = `${method} ${url.pathname}`;
     const isApp = url.pathname.startsWith("/api/application/");
@@ -132,11 +175,24 @@ export async function startFakePelican(options: FakeOptions) {
       const found = [...servers.values()].find((s) => s.external_id === decodeURIComponent(external[1]!));
       if (found) return describe(found, include);
     }
-    const client = /^(GET|POST) \/api\/client\/servers\/([0-9a-f-]+)\/(.+)$/.exec(route);
+    const one = /^(GET|PATCH) \/api\/application\/servers\/(\d+)(\/build)?$/.exec(route);
+    const chosen = one && servers.get(Number(one[2]));
+    if (chosen) {
+      if (one[1] === "PATCH" && one[3]) chosen.backupLimit = JSON.parse(text).feature_limits.backups;
+      return describe(chosen, include);
+    }
+    const client = /^(GET|POST|DELETE) \/api\/client\/servers\/([0-9a-f-]+)\/(.+)$/.exec(route);
     const server = client && [...servers.values()].find((s) => s.uuid === client[2]);
     if (server) {
+      if (client[3] === "activity") return { object: "list", data: server.activity.map((attributes) => ({ object: "activity_log", attributes })) };
       if (server.status !== null) throw new Refusal(409, "This server has not yet completed its installation process.");
       const file = url.searchParams.get("file") ?? "";
+      const [, id, action] = /^backups\/([0-9a-f-]+)(\/restore)?$/.exec(client[3]!) ?? [];
+      const backup = server.backups.find((b) => b.uuid === id);
+      if (backup) {
+        if (method === "DELETE") return void server.backups.splice(server.backups.indexOf(backup), 1);
+        return action ? restore(server, backup) : showBackup(backup);
+      }
       switch (`${method} ${client[3]}`) {
         case "GET resources":
           return { object: "stats", attributes: { current_state: server.state, is_suspended: false, resources: {} } };
@@ -146,6 +202,10 @@ export async function startFakePelican(options: FakeOptions) {
           if (server.state !== "running") throw new Refusal(502, "Server must be online in order to send commands.");
           server.commands.push(JSON.parse(text).command);
           return undefined;
+        case "GET backups":
+          return { object: "list", data: server.backups.map(showBackup) };
+        case "POST backups":
+          return showBackup(backUp(server, JSON.parse(text).name));
         case "GET files/list":
           return { object: "list", data: list(server, url.searchParams.get("directory") ?? "/") };
         case "GET files/contents":

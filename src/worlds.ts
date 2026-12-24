@@ -6,7 +6,7 @@ import { countPlayers } from "./ping.ts";
 import { type Pelican, PelicanError, type Server, type Signal } from "./pelican.ts";
 import { acceptVelocity, escapeProperty, findTemplate, mergeProperties } from "./templates.ts";
 
-export type Status = "building" | "asleep" | "waking" | "awake" | "stopping" | "failed" | "missing" | "unknown";
+export type Status = "building" | "asleep" | "waking" | "awake" | "stopping" | "failed" | "missing" | "unknown" | "restoring" | "broken";
 
 export interface WorldView {
   id: number;
@@ -17,6 +17,8 @@ export interface WorldView {
   address: string | null;
   actions: Signal[];
   canRemove: boolean;
+  /** Only shown to parents. */
+  backup?: { at: number | null; failed: boolean };
 }
 
 interface Seen {
@@ -82,6 +84,10 @@ export class Worlds {
   private emptySince = new Map<number, number>();
   /** The guest list each world was last told. */
   private told = new Map<number, string>();
+  /** Worlds being backed up, and whether they were awake or asleep. Taken out when that changes. */
+  readonly copying = new Map<number, Status>();
+  /** Worlds nobody may start for the moment. */
+  readonly held = new Set<number>();
   private refreshedAt = 0;
   private refreshing?: Promise<void>;
   private queue: Promise<unknown> = Promise.resolve();
@@ -97,19 +103,27 @@ export class Worlds {
 
   // ---- reading ----
 
-  private all(): World[] {
+  all(): World[] {
     return this.db
-      .prepare("SELECT w.*, u.name AS owner FROM worlds w JOIN users u ON u.id = w.owner_id ORDER BY w.name COLLATE NOCASE")
+      .prepare(`SELECT w.*, b.*, u.name AS owner FROM worlds w
+         JOIN users u ON u.id = w.owner_id JOIN world_backups b ON b.world_id = w.id ORDER BY w.name COLLATE NOCASE`)
       .all() as unknown as World[];
   }
 
-  private get(id: number): World {
+  get(id: number): World {
     const world = this.all().find((w) => w.id === id);
     if (!world) throw new UserError("That world doesn't exist any more.", 404);
     return world;
   }
 
-  private status(world: World): Status {
+  status(world: World): Status {
+    if (world.phase === "ready" && (world.restoring !== null || this.held.has(world.id))) return "restoring";
+    if (world.phase === "ready" && world.broken) return "broken";
+    return this.liveStatus(world);
+  }
+
+  /** What its server is doing, whether or not players may use it. */
+  liveStatus(world: World): Status {
     if (world.phase === "creating" || world.phase === "installing") return "building";
     if (world.phase !== "ready") return world.phase;
     const status = this.seen.get(world.id)?.status ?? "unknown";
@@ -137,6 +151,7 @@ export class Worlds {
       address: this.seen.get(world.id)?.address ?? null,
       actions,
       canRemove: manages && this.isGone(world),
+      ...(user.role === "parent" && world.phase === "ready" && { backup: { at: world.saved_at, failed: world.backup_failed === 1 } }),
     };
   }
 
@@ -153,7 +168,7 @@ export class Worlds {
   // ---- changing ----
 
   /** One change at a time, so limits cannot be passed by clicking quickly. */
-  private exclusive<T>(task: () => Promise<T>): Promise<T> {
+  exclusive<T>(task: () => Promise<T>): Promise<T> {
     const next = this.queue.then(task, task);
     this.queue = next.catch(() => undefined);
     return next;
@@ -249,6 +264,7 @@ export class Worlds {
       const status = this.status(world);
       const backend = this.seen.get(world.id)?.backend;
       if (status === "stopping") throw new UserError(`${world.name} is just going to sleep. Try again in a few seconds.`, 409);
+      if (status === "restoring") throw new UserError(`${world.name} is being put back to an older backup. Try again in a minute.`, 409);
       if (!backend || !["asleep", "waking", "awake"].includes(status)) {
         throw new UserError(`${world.name} isn't working right now. Ask a parent to check it.`, 502);
       }
@@ -331,11 +347,18 @@ export class Worlds {
   }
 
   private async start(world: World) {
-    const guests = this.guests(world);
-    await this.pelican.writeFile(world.pelican_uuid!, "whitelist.json", guests);
-    this.told.set(world.id, guests);
-    if (this.config.proxy) await this.joinProxy(world, this.config.proxy.secret);
-    await this.signal(world, "start");
+    // Counted from before the first call, so two new worlds cannot both take the last free memory.
+    this.settling.set(world.id, { signal: "start", until: this.now() + SETTLE_MS });
+    try {
+      const guests = this.guests(world);
+      await this.pelican.writeFile(world.pelican_uuid!, "whitelist.json", guests);
+      this.told.set(world.id, guests);
+      if (this.config.proxy) await this.joinProxy(world, this.config.proxy.secret);
+      await this.signal(world, "start");
+    } catch (e) {
+      this.settling.delete(world.id);
+      throw e;
+    }
   }
 
   /** Done before every start, so worlds made before there was a proxy, or with an older secret, keep working. */
@@ -353,8 +376,9 @@ export class Worlds {
   }
 
   private async signal(world: World, signal: Signal) {
-    // Counted from before the call, so two new worlds cannot both take the last free memory.
     this.settling.set(world.id, { signal, until: this.now() + SETTLE_MS });
+    this.copying.delete(world.id);
+    if (signal === "start") this.markChanged(world);
     try {
       await this.pelican.power(world.pelican_uuid!, signal);
     } catch (e) {
@@ -363,10 +387,18 @@ export class Worlds {
     }
   }
 
+  set(id: number, column: "changed_at" | "saved_at" | "backup_failed" | "saving_off" | "restoring", value: number | string | null) {
+    this.db.prepare(`UPDATE world_backups SET ${column} = ? WHERE world_id = ?`).run(value, id);
+  }
+
+  private markChanged(world: World) {
+    this.db.prepare("UPDATE world_backups SET changed_at = ? WHERE world_id = ? AND changed_at IS NULL").run(this.now(), world.id);
+  }
+
   private fits(world: World) {
     const memory = (w: World) => findTemplate(w.template)?.memory ?? 0;
     const used = this.all()
-      .filter((w) => w.id !== world.id && w.phase === "ready" && this.status(w) !== "asleep")
+      .filter((w) => w.id !== world.id && w.phase === "ready" && !["asleep", "restoring", "broken"].includes(this.status(w)))
       .reduce((sum, w) => sum + memory(w), 0);
     return used + memory(world) <= this.config.maxAwakeMemory;
   }
@@ -451,6 +483,10 @@ export class Worlds {
     if (world.phase !== "ready") this.setPhase(world, "ready");
     const state = await this.pelican.state(world.pelican_uuid!);
     this.seen.set(world.id, { status: FROM_PELICAN[state] ?? "unknown", address, backend });
+    // It may also have been started or stopped in Pelican.
+    const status = this.liveStatus(world);
+    if (["waking", "awake", "stopping"].includes(status)) this.markChanged(world);
+    if (status !== this.copying.get(world.id)) this.copying.delete(world.id);
   }
 
   private async configure(world: World) {

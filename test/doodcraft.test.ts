@@ -3,11 +3,12 @@ import { createServer } from "node:net";
 import { afterEach, test } from "node:test";
 import { startApp } from "../src/app.ts";
 import { Auth } from "../src/auth.ts";
+import { thin } from "../src/backups.ts";
 import { loadConfig } from "../src/config.ts";
 import { openDb } from "../src/db.ts";
 import { type FakeOptions, startFakePelican } from "../src/fake-pelican.ts";
 import { acceptVelocity, escapeProperty, mergeProperties } from "../src/templates.ts";
-import { Pelican } from "../src/pelican.ts";
+import { type Backup, Pelican } from "../src/pelican.ts";
 import { countPlayers } from "../src/ping.ts";
 import { Players } from "../src/players.ts";
 import { slugify, Worlds } from "../src/worlds.ts";
@@ -31,13 +32,13 @@ const fakeMojang = (async (url: string) => {
 }) as unknown as typeof fetch;
 
 async function setup(env: NodeJS.ProcessEnv = {}, timing: Partial<FakeOptions> = {}) {
-  const fake = await startFakePelican({ appKey: "app", clientKey: "client", installMs: 20, startMs: 20, stopMs: 20, ...timing });
+  const fake = await startFakePelican({ appKey: "app", clientKey: "client", installMs: 20, startMs: 20, stopMs: 20, backupMs: 20, ...timing });
   const config = loadConfig({
     PELICAN_URL: fake.url, PELICAN_APP_KEY: "app", PELICAN_CLIENT_KEY: "client", PELICAN_OWNER_ID: "1",
     ACCEPT_MINECRAFT_EULA: "true", ...env,
   });
   const db = openDb(":memory:");
-  const app = await startApp(db, config, 0, "127.0.0.1", new Players(fakeMojang));
+  const app = await startApp(db, config, 0, "127.0.0.1", new Players(fakeMojang), 5, 1);
   cleanup.push(app.close, fake.close);
   app.auth.saveUser("Alex", "kid", "1111");
   app.auth.saveUser("Steve", "kid", "2222");
@@ -470,6 +471,188 @@ test("names and skins come from Mojang and nowhere else", async () => {
   assert.deepEqual(await new Players(fakeMojang).skin(FRIEND), PNG);
   assert.equal(await new Players(fakeMojang).skin(BUDDY), null, "a skin hosted elsewhere is not fetched");
   assert.equal((await alex("GET", `skins/${BUDDY}`)).status, 404);
+});
+
+/** One world, asleep, whose first backup was made after its castle was built. */
+async function withBackup(timing: Partial<FakeOptions> = {}) {
+  const all = await setup({}, timing);
+  const { app, fake, as, until } = all;
+  const [alex, parent] = [await as("Alex", "1111"), await as("Parent", "9999")];
+  const { id } = (await alex("POST", "worlds", { name: "Base", template: "survival" })).data;
+  await until(alex, "Base", "awake");
+  const server = [...fake.servers.values()][0]!;
+  server.files.set("world/castle", "built");
+  const sleepNow = async () => {
+    await parent("POST", `worlds/${id}/stop`);
+    await until(alex, "Base", "asleep");
+  };
+  await sleepNow();
+  await app.backups.run();
+  return { ...all, id, alex, parent, server, sleepNow, path: `worlds/${id}/backups` };
+}
+
+test("a world is backed up after it was played in, and only then", async () => {
+  const { app, alex, parent, server, until, id, path, sleepNow } = await withBackup();
+  assert.equal(server.backups.length, 1);
+  await app.backups.run();
+  assert.equal(server.backups.length, 1, "nothing changed since");
+  const [backup] = (await parent("GET", path)).data;
+  assert.equal(backup.bytes, 60_000_000);
+  assert.ok((await parent("GET", "worlds")).data.worlds[0].backup.at);
+  assert.equal((await alex("GET", "worlds")).data.worlds[0].backup, undefined);
+  await alex("POST", `worlds/${id}/start`);
+  await until(alex, "Base", "awake");
+  await app.backups.run();
+  assert.equal(server.backups.length, 1, "it waits for the world to sleep");
+  await sleepNow();
+  await app.backups.run();
+  assert.equal(server.backups.length, 2);
+});
+
+test("a parent puts a world back, and can undo that", async () => {
+  const { alex, parent, server, until, id, path, sleepNow, fake } = await withBackup();
+  const [backup] = (await parent("GET", path)).data;
+  assert.equal((await alex("GET", path)).status, 403);
+  assert.equal((await alex("POST", `${path}/${backup.id}`)).status, 403);
+  await alex("POST", `worlds/${id}/start`);
+  await until(alex, "Base", "awake");
+  assert.equal((await parent("POST", `${path}/${backup.id}`)).status, 409, "not while it is awake");
+  server.files.set("world/castle", "blown up");
+  server.files.set("world/crater", "deep");
+  await sleepNow();
+  assert.equal((await parent("POST", `${path}/${"0".repeat(8)}-0000-0000-0000-${"0".repeat(12)}`)).status, 404);
+  assert.equal((await parent("POST", `${path}/${backup.id}`)).status, 200);
+  assert.equal((await alex("GET", "worlds")).data.worlds[0].status, "restoring");
+  assert.equal((await alex("POST", `worlds/${id}/start`)).status, 409, "nobody can start it meanwhile");
+  await until(alex, "Base", "asleep");
+  assert.equal(server.files.get("world/castle"), "built");
+  assert.equal(server.files.has("world/crater"), false);
+
+  const before = (await parent("GET", path)).data.find((b: any) => b.before);
+  assert.equal((await parent("POST", `${path}/${before.id}`)).status, 200);
+  await until(alex, "Base", "asleep");
+  assert.equal(server.files.get("world/castle"), "blown up");
+  assert.equal(fake.servers.size, 1);
+});
+
+test("if how it is now can't be backed up first, going back changes nothing", async () => {
+  const { fake, alex, parent, server, until, id, path, sleepNow } = await withBackup();
+  const [backup] = (await parent("GET", path)).data;
+  await alex("POST", `worlds/${id}/start`);
+  await until(alex, "Base", "awake");
+  server.files.set("world/castle", "bigger");
+  await sleepNow();
+  fake.spoil = "backup";
+  assert.equal((await parent("POST", `${path}/${backup.id}`)).status, 502);
+  assert.equal(server.files.get("world/castle"), "bigger");
+  assert.equal((await alex("GET", "worlds")).data.worlds[0].status, "asleep");
+});
+
+test("a world whose restore failed can't be started until one works", async () => {
+  const { fake, alex, parent, server, until, id, path } = await withBackup();
+  const [backup] = (await parent("GET", path)).data;
+  fake.spoil = "restore";
+  assert.equal((await parent("POST", `${path}/${backup.id}`)).status, 200);
+  await until(alex, "Base", "broken");
+  assert.equal((await parent("POST", `worlds/${id}/start`)).status, 409, "Minecraft would make a new, empty world");
+  fake.spoil = undefined;
+  assert.equal((await parent("POST", `${path}/${backup.id}`)).status, 200);
+  await until(alex, "Base", "asleep");
+  assert.equal(server.files.get("world/castle"), "built");
+});
+
+test("a restore that was going on when doodcraft stopped is followed to its end", async () => {
+  const { app, db, alex, server, until, id } = await withBackup();
+  db.prepare("UPDATE world_backups SET restoring = ? WHERE world_id = ?").run(`${Date.now()} none`, id);
+  server.status = "restoring_backup";
+  await app.backups.run();
+  await until(alex, "Base", "restoring");
+  server.activity.unshift({ id: "a", event: "server:backup.restore-failed" });
+  server.status = null;
+  await until(alex, "Base", "broken");
+});
+
+test("a restore Pelican refuses leaves the world as it was", async () => {
+  const { fake, alex, parent, server, path } = await withBackup();
+  const [backup] = (await parent("GET", path)).data;
+  server.status = null;
+  fake.beforeReply = (route) => {
+    if (route.endsWith("/restore")) server.backups.length = 0; // gone at the last moment: 404
+  };
+  assert.equal((await parent("POST", `${path}/${backup.id}`)).status, 502);
+  assert.equal((await alex("GET", "worlds")).data.worlds[0].status, "asleep");
+  assert.equal(server.files.get("world/castle"), "built");
+});
+
+test("a backup is thrown away if the world was woken while it was made", async () => {
+  const { app, alex, server, until, id, sleepNow } = await withBackup({ backupMs: 150 });
+  await alex("POST", `worlds/${id}/start`);
+  await until(alex, "Base", "awake");
+  await sleepNow();
+  const run = app.backups.run();
+  while (server.backups.length < 2) await new Promise((r) => setTimeout(r, 2));
+  assert.equal((await alex("POST", `worlds/${id}/start`)).status, 200, "nobody has to wait for a backup");
+  await run;
+  assert.equal(server.backups.length, 1);
+  await until(alex, "Base", "awake");
+  await sleepNow();
+  await app.backups.run();
+  assert.equal(server.backups.length, 2);
+});
+
+test("a world that stays awake is backed up now and then, with saving paused", async () => {
+  const { app, db, fake, alex, server, until, id } = await withBackup();
+  await alex("POST", `worlds/${id}/start`);
+  await until(alex, "Base", "awake");
+  const old = Date.now() - 7 * 3600_000;
+  db.prepare("UPDATE world_backups SET changed_at = ?, saved_at = ?").run(old, old);
+  server.commands.length = 0;
+  await app.backups.run();
+  assert.equal(server.backups.length, 2);
+  assert.deepEqual(server.commands, ["save-off", "save-all flush", "save-on"]);
+  await app.backups.run();
+  assert.equal(server.backups.length, 2);
+
+  // Saving comes back on even if that failed at first.
+  db.prepare("UPDATE world_backups SET changed_at = ?, saved_at = ?").run(old, old);
+  fake.spoil = "backup";
+  let commands = 0;
+  fake.beforeReply = (route) => (route.endsWith("/command") && ++commands === 3 ? "drop" : undefined);
+  await app.backups.run();
+  assert.notEqual(server.commands.at(-1), "save-on");
+  await app.backups.run();
+  assert.equal(server.commands.at(-1), "save-on");
+});
+
+test("parents see when a backup failed, and old worlds may keep enough of them", async () => {
+  const { app, fake, alex, parent, server, until, id, sleepNow } = await withBackup();
+  await alex("POST", `worlds/${id}/start`);
+  await until(alex, "Base", "awake");
+  await sleepNow();
+  fake.spoil = "backup";
+  server.backupLimit = 1;
+  await app.backups.run();
+  assert.equal(server.backupLimit, 20);
+  assert.equal((await parent("GET", "worlds")).data.worlds[0].backup.failed, true);
+  const tries = server.backups.length;
+  await app.backups.run();
+  assert.equal(server.backups.length, tries, "not every minute");
+});
+
+test("old backups are thinned out, but never someone's own", () => {
+  const start = new Date(2026, 5, 15, 20).getTime(); // a Monday
+  const make = (hoursAgo: number, more: Partial<Backup> = {}): Backup => {
+    const at = new Date(start - hoursAgo * 3600_000).toISOString();
+    return { uuid: `${hoursAgo}`, name: "Doodcraft: automatic", is_successful: true, is_locked: false, bytes: 1, created_at: at, completed_at: at, ...more };
+  };
+  const many = Array.from({ length: 24 * 60 / 2 }, (_, i) => make(i * 2));
+  const gone = new Set(thin(many));
+  const kept = many.filter((b) => !gone.has(b)).map((b) => Number(b.uuid));
+  // Last three, then the last of each day for a week, then of each week.
+  assert.deepEqual(kept, [0, 2, 4, 22, 46, 70, 94, 118, 142, 190, 358]);
+  assert.deepEqual(thin([make(9000, { name: "Before the party" }), make(9001, { is_locked: true }), make(1, { completed_at: null })]), []);
+  assert.equal(thin([make(1, { is_successful: false })]).length, 1);
+  assert.deepEqual(thin([make(9000), make(20000)]), [], "a world nobody plays keeps its backups");
 });
 
 test("text helpers", () => {
