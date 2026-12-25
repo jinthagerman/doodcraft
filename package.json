@@ -1,6 +1,7 @@
 {
   "name": "doodcraft",
   "version": "0.1.0",
+  "license": "BSD-3-Clause",
   "private": true,
   "type": "module",
   "description": "Lets kids create and run Minecraft worlds on a Pelican panel",

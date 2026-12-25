@@ -3,6 +3,9 @@
 A web page where kids create and run their own Minecraft worlds. It sits in front of a
 [Pelican](https://pelican.dev) panel and keeps the panel's admin key away from the kids' devices.
 
+**A family hobby project, not a finished product.** It has been tested with real Pelican and Minecraft servers in virtual machines, but
+not yet on a real NAS, or with a real Steam Machine. There is no warranty, so keep your own copies of worlds you care about.
+
 - **Kids** pick Survival, Creative or Cobblemon, name the world and press Create. They can wake any world, and stop or restart their own.
 - **Parents** can stop or restart every world. Deleting a world is only possible in Pelican.
 - **Friends** are added by Minecraft name, for one world or all of a kid's worlds. Their skin is shown to check it's the
@@ -108,3 +111,8 @@ and `limactl delete --force pelican` removes it with every world in it.
 
 Names and skins are looked up at Mojang. `npm test` runs everything against the pretend Pelican in `src/fake-pelican.ts`. `npm install` is only needed for
 `npm run typecheck`. New kinds of world go in `src/templates.ts`.
+
+## License
+
+[BSD 3-Clause](LICENSE). Pelican, Minecraft, Paper, Velocity and mods are downloaded during setup or when a world is made, and have their own licenses.
+Not affiliated with Mojang or Microsoft.

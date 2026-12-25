@@ -1,6 +1,6 @@
 # Doodcraft's API for Prism Deck
 
-The contract between doodcraft (the server side) and Prism Deck (the Decky plugin, `/Users/jin/Code/decky-prism`).
+The contract between doodcraft (the server side) and Prism Deck (the [Decky plugin](https://github.com/jinthagerman/prism-deck)).
 **This file is the source of truth.** Doodcraft's session owns everything above "Requests from Prism Deck". Prism Deck's
 session writes only below that heading. Doodcraft answers there too, and changes the contract above when something is agreed.
 
