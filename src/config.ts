@@ -1,3 +1,5 @@
+import { dirname, join } from "node:path";
+
 export interface Config {
   pelicanUrl: string;
   appKey: string;
@@ -20,6 +22,13 @@ export interface Config {
   worldHost: string;
   /** Empty worlds go to sleep after this long. 0 for never. */
   idleMinutes: number;
+  /** Where the game host reaches doodcraft, to fetch worlds that are moved here. Without it none can be. */
+  ownUrl: string;
+  /** Where doodcraft reaches Wings, if not at the address Pelican knows. */
+  wingsUrl: string;
+  /** Worlds on their way in or out are kept here for a while. */
+  transferFolder: string;
+  maxImportBytes: number;
 }
 
 export const databasePath = (env = process.env) => env.DATABASE || "data/doodcraft.db";
@@ -42,6 +51,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if ((domain || token || secret) && !(domain && token && secret)) {
     throw new Error("Set all of JOIN_DOMAIN, PROXY_TOKEN and VELOCITY_SECRET, or none of them.");
   }
+  const address = (key: string) => {
+    const value = env[key]?.trim().replace(/\/+$/, "") ?? "";
+    if (value && !/^https?:\/\/[^/\s]+$/.test(value)) throw new Error(`${key} must look like http://192.168.1.10:8080`);
+    return value;
+  };
   return {
     pelicanUrl: need("PELICAN_URL").replace(/\/+$/, ""),
     appKey: need("PELICAN_APP_KEY"),
@@ -56,5 +70,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     proxy: domain && token && secret ? { domain: domain.toLowerCase(), token, secret } : undefined,
     worldHost: env.WORLD_HOST?.trim() || "127.0.0.1",
     idleMinutes: env.IDLE_MINUTES?.trim() === "0" ? 0 : whole("IDLE_MINUTES", 15),
+    ownUrl: address("DOODCRAFT_URL"),
+    wingsUrl: address("WINGS_URL"),
+    transferFolder: env.TRANSFER_FOLDER?.trim() || join(dirname(databasePath(env)), "transfers"),
+    maxImportBytes: whole("MAX_IMPORT_MB", 8192) * 2 ** 20,
   };
 }

@@ -56,6 +56,16 @@ on only accepts players from the proxy. `game-host/velocity.sh` builds the plugi
 
 Doodcraft writes each world's whitelist itself, so changes made with Minecraft's `/whitelist` command are lost.
 
+## Prism Deck
+
+[Prism Deck](https://github.com/jinthagerman/prism-deck) can show worlds on a Steam Machine, wake them, move a single-player
+world here with its mods, and bring a copy back. **[docs/deck-api.md](docs/deck-api.md)** is the agreement between the two.
+
+- Set `DOODCRAFT_URL` to where the game host reaches doodcraft. Without it, worlds can't be moved here. INSTALL.md's setup does this.
+- Moved worlds run on Fabric or NeoForge. Mods are not uploaded: the server gets them from Modrinth, checked by SHA-512. Others are left out.
+- Fabric API, Lithium and FerriteCore don't count as mods for memory, so such a world gets 2 GB.
+- A device is paired with someone's PIN and only gets to `/api/deck/`. A new PIN unpairs all of that person's devices.
+
 ## Modpacks
 
 Cobblemon worlds are made from the official NeoForge modpack on Modrinth. Everyone who joins needs that same pack, which
@@ -65,7 +75,7 @@ because some of the pack's other mods turn players away who don't have them.
 - `nas/modpack-egg.yaml` teaches Pelican to install any `.mrpack` file and checks each download against its SHA-512.
 - `src/modpacks.ts` holds the packs and what each mod loader needs to sit behind the proxy.
 - **Another NeoForge pack:** add it to `src/modpacks.ts` and give it an entry in `src/templates.ts`.
-- **Fabric packs** need a case in the egg's script and an entry in `LOADERS`. Nothing else knows about loaders.
+- **A Fabric pack** works the same way, once `LOADERS.fabric` has a `proxyMod` for its Minecraft version.
 - **A newer version** only counts for new worlds. There is no button yet to update an existing one.
 
 A modded world wakes in about 25 seconds, close to the 30 after which Minecraft gives up. On a slower machine players are

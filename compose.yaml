@@ -52,6 +52,9 @@ services:
     ports: ["8080:8080"]
     environment:
       PELICAN_URL: http://panel
+      # The game host fetches worlds from here that are moved over from Prism Deck.
+      DOODCRAFT_URL: http://${NAS_IP}:8080
+      MAX_IMPORT_MB: ${MAX_IMPORT_MB:-8192}
       JOIN_DOMAIN: ${JOIN_DOMAIN}
       ACCEPT_MINECRAFT_EULA: ${ACCEPT_MINECRAFT_EULA:-false}
       MINECRAFT_VERSION: ${MINECRAFT_VERSION:-latest}

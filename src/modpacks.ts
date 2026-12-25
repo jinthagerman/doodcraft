@@ -1,5 +1,5 @@
 /** Worlds made from a Modrinth modpack (.mrpack). nas/modpack-egg.yaml installs them. */
-export type Loader = "neoforge";
+export type Loader = "neoforge" | "fabric";
 
 export interface Modpack {
   /** As players find it in Prism. */
@@ -13,21 +13,65 @@ export interface Modpack {
   sha512: string;
 }
 
+export interface ModFile {
+  file: string;
+  /** Modrinth's ids. */
+  project: string;
+  version: string;
+  url: string;
+  sha512: string;
+}
+
 /** What a world was made from. Kept with the world, because the packs below change over time. */
-export type Needs = Pick<Modpack, "title" | "version" | "minecraft" | "loader">;
+export interface Needs {
+  minecraft: string;
+  loader: Loader;
+  /** The modpack, or null if the world was moved here from a Prism instance. */
+  title: string | null;
+  version: string | null;
+  url?: string;
+  sha512?: string;
+  /** Only for moved worlds, and so is everything below. */
+  loaderVersion?: string;
+  mods?: ModFile[];
+  /** The mod that trusts the proxy. */
+  proxyFile?: string;
+  /** Mods that don't need the memory modded worlds get. */
+  light?: string[];
+  properties?: Record<string, string>;
+  /** The instance had no loader, so players don't need one either. */
+  plain?: boolean;
+}
 
 interface LoaderSupport {
   title: string;
-  /** The server-only mod that lets players in from Velocity, and only from there. */
-  proxyMod: { url: string; sha512: string };
+  /** Modrinth's id of the server-only mod that lets players in from Velocity, and only from there. */
+  proxyProject: string;
+  /** Mods every server that isn't made from a pack gets. */
+  always: string[];
+  /** The exact one that packs below are used with. */
+  proxyMod?: { url: string; sha512: string };
   proxyConfig: string;
   /** Turn it on in its settings file, or off if there is no secret. */
   acceptProxy(text: string, secret?: string): string;
 }
 
 export const LOADERS: Record<Loader, LoaderSupport> = {
+  fabric: {
+    title: "Fabric",
+    proxyProject: "8dI2tmqs",
+    always: ["P7dR8mSH"], // Fabric API. FabricProxy-Lite needs it, though Modrinth doesn't say so.
+    proxyConfig: "config/FabricProxy-Lite.toml",
+    acceptProxy(text, secret) {
+      if (secret === undefined) return text; // the mod isn't there then
+      const others = text.replace(/\r\n/g, "\n").split("\n").filter((l) => l.trim() && !/^\s*(hackOnlineMode|secret)\s*=/.test(l));
+      return [`hackOnlineMode = true`, `secret = ${JSON.stringify(secret)}`, ...others, ""].join("\n");
+    },
+  },
   neoforge: {
     title: "NeoForge",
+    proxyProject: "vDyrHl8l",
+    always: [],
     proxyMod: {
       url: "https://cdn.modrinth.com/data/vDyrHl8l/versions/qiZ49HIW/proxy-compatible-forge-1.3.1.jar",
       sha512: "dba5b70fedcb0f5fdc014801ab43e6d048f24b531de8aea5b70ea223760b66ae9fba3033c2ccd9d78793b9ea2f9d3b47ae1f4caa95aa129d989f97e63636b4ab",

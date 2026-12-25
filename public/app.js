@@ -195,7 +195,7 @@ function worldCard(world, reload) {
       el("h3", { textContent: world.name }),
       el("span", { className: `status ${world.status}`, textContent: STATUS[world.status] })),
     el("p", { className: "soft", textContent: `${world.template} · made by ${world.owner}` }),
-    world.needs ? el("p", { className: "soft" }, "To join, get ", el("strong", { textContent: `${world.needs.title} ${world.needs.version}` }), " in Prism (under Modrinth).") : null,
+    world.needs ? needs(world.needs) : null,
     world.backup ? el("p", { className: "soft", textContent: world.backup.at ? `Last backup: ${when(world.backup.at)}` : "Not backed up yet" }) : null,
     world.backup?.failed ? el("p", { className: "failed", textContent: "The last try at a backup didn't work. Look in Pelican if this stays." }) : null,
     HINT[world.status] ? el("p", { textContent: HINT[world.status] }) : null,
@@ -203,6 +203,16 @@ function worldCard(world, reload) {
       ? el("p", {}, "Join in Minecraft: ", el("code", { textContent: world.address })) : null,
     buttons.length ? el("div", { className: "row", style: "margin-top: 12px" }, ...buttons) : null,
   );
+}
+
+/** What to have in Prism to join a world that needs something. */
+function needs({ title, version, minecraft, loader, mods }) {
+  if (title) return el("p", { className: "soft" }, "To join, get ", el("strong", { textContent: `${title} ${version}` }), " in Prism (under Modrinth).");
+  const what = el("strong", { textContent: `Minecraft ${minecraft}${loader ? ` with ${loader}` : ""}` });
+  if (!mods?.length) return el("p", { className: "soft" }, "To join, use ", what, ".");
+  return el("details", { className: "soft" },
+    el("summary", {}, "To join, use ", what, ` and the same mods (${mods.length})`),
+    el("p", { textContent: mods.join(", ") }));
 }
 
 const when = (at) => new Date(at).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });

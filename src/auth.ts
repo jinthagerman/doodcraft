@@ -3,6 +3,7 @@ import type { Db, Role, User } from "./db.ts";
 import { UserError } from "./errors.ts";
 
 export const SESSION_SECONDS = 30 * 24 * 3600;
+const DEVICE_MS = 365 * 24 * 3600_000; // without being used
 const FREE_TRIES = 5;
 const MAX_WAIT = 15 * 60_000;
 
@@ -35,10 +36,10 @@ export class Auth {
          ON CONFLICT(name) DO UPDATE SET role = excluded.role, pin_salt = excluded.pin_salt, pin_hash = excluded.pin_hash`,
       )
       .run(name, role, salt, hashPin(pin, salt).toString("hex"));
-    this.db.prepare("DELETE FROM sessions WHERE user_id = (SELECT id FROM users WHERE name = ?)").run(name);
+    for (const table of ["sessions", "devices"]) this.db.prepare(`DELETE FROM ${table} WHERE user_id = (SELECT id FROM users WHERE name = ?)`).run(name);
   }
 
-  login(userId: number, pin: string): string {
+  private checkPin(userId: number, pin: string) {
     const failed = this.failures.get(userId);
     if (failed && failed.until > this.now()) {
       const minutes = Math.ceil((failed.until - this.now()) / 60_000);
@@ -57,6 +58,10 @@ export class Auth {
       throw new UserError("That PIN isn't right.", 401);
     }
     this.failures.delete(userId);
+  }
+
+  login(userId: number, pin: string): string {
+    this.checkPin(userId, pin);
     const token = randomBytes(32).toString("base64url");
     this.db.prepare("DELETE FROM sessions WHERE expires_at < ?").run(this.now());
     this.db
@@ -77,5 +82,30 @@ export class Auth {
 
   logout(token: string | undefined) {
     if (token) this.db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(hashToken(token));
+  }
+
+  // ---- devices, such as a Steam Machine ----
+
+  pair(userId: number, pin: string, name: string): { token: string; user: User } {
+    this.checkPin(userId, pin);
+    const token = randomBytes(32).toString("base64url");
+    this.db.prepare("DELETE FROM devices WHERE used_at < ?").run(this.now() - DEVICE_MS);
+    this.db.prepare("INSERT INTO devices (token_hash, user_id, name, used_at) VALUES (?, ?, ?, ?)").run(hashToken(token), userId, name, this.now());
+    return { token, user: this.device(token)! };
+  }
+
+  device(token: string): User | undefined {
+    const hash = hashToken(token);
+    const user = this.db
+      .prepare("SELECT u.id, u.name, u.role, d.used_at FROM devices d JOIN users u ON u.id = d.user_id WHERE d.token_hash = ? AND d.used_at > ?")
+      .get(hash, this.now() - DEVICE_MS) as (User & { used_at: number }) | undefined;
+    if (!user) return undefined;
+    const { used_at, ...rest } = user;
+    if (this.now() - used_at > 3600_000) this.db.prepare("UPDATE devices SET used_at = ? WHERE token_hash = ?").run(this.now(), hash);
+    return rest;
+  }
+
+  unpair(token: string) {
+    this.db.prepare("DELETE FROM devices WHERE token_hash = ?").run(hashToken(token));
   }
 }

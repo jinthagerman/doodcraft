@@ -46,9 +46,9 @@ scripts:
       export TMPDIR=$work JAVA_TOOL_OPTIONS="-Djava.io.tmpdir=$work"
       fail() { echo "PROBLEM: $*"; exit 1; }
 
-      # fetch <url> <sha512> <where to>
+      # fetch <url> <sha512> <where to> [protocols]
       fetch() {
-        curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 -A doodcraft/0.1 -o "$3" "$1" || fail "could not download $1"
+        curl -fsSL --proto "${4:-=https}" --proto-redir "${4:-=https}" --retry 3 -A doodcraft/0.1 -o "$3" "$1" || fail "could not download $1"
         echo "$2  $3" | sha512sum --check --status || fail "$1 is not the file it should be"
       }
       # Pack authors choose these names, so they must not lead out of the server's folder.
@@ -57,8 +57,13 @@ scripts:
       }
 
       echo "Downloading the pack"
-      fetch "$PACK_URL" "$PACK_SHA512" "$work/pack"
-      unzip -p "$work/pack" modrinth.index.json > "$work/index.json"
+      fetch "$PACK_URL" "$PACK_SHA512" "$work/pack" =http,https
+      # Doodcraft itself gives only what would be the index in a real pack.
+      if [ "$(head -c 1 "$work/pack")" = "{" ]; then
+        cp "$work/pack" "$work/index.json"
+      else
+        unzip -p "$work/pack" modrinth.index.json > "$work/index.json"
+      fi
       [ "$(jq -r '"\(.formatVersion) \(.game)"' "$work/index.json")" = "1 minecraft" ] || fail "this is not a Minecraft modpack"
 
       # What the last install put here goes first, or two versions of a mod would end up side by side.
@@ -94,12 +99,23 @@ scripts:
       echo "Copying its settings"
       mkdir "$work/unpacked"
       # Starting options for players are not needed here, and can hold whole worlds.
-      unzip -qo "$work/pack" 'overrides/*' 'server-overrides/*' -x 'overrides/config/defaultoptions/*' 'overrides/resourcepacks/*' \
+      [ "$(head -c 1 "$work/pack")" = "{" ] || unzip -qo "$work/pack" 'overrides/*' 'server-overrides/*' -x 'overrides/config/defaultoptions/*' 'overrides/resourcepacks/*' \
         'overrides/shaderpacks/*' 'overrides/saves/*' -d "$work/unpacked" || [ $? = 11 ] # 11: one of them is not in this pack
       for folder in overrides server-overrides; do
         [ ! -d "$work/unpacked/$folder" ] || cp -R "$work/unpacked/$folder/." .
       done
       mv "$work/list" .pack-files
+
+      # Only the first time. After that the world here is the newer one.
+      if [ -n "${WORLD_URL:-}" ] && [ ! -e world ]; then
+        echo "Fetching the world"
+        fetch "$WORLD_URL" "$WORLD_SHA512" "$work/world.tar.gz" =http,https
+        mkdir "$work/moved"
+        tar -xzf "$work/world.tar.gz" -C "$work/moved" --no-same-owner
+        rm "$work/world.tar.gz"
+        if [ -d "$work/moved/config" ]; then mkdir -p config; cp -R "$work/moved/config/." config; fi
+        mv "$work/moved/world" world
+      fi
 
       # Each loader ends up as launch_args.txt, which the start command reads.
       minecraft=$(jq -r '.dependencies.minecraft' "$work/index.json")
@@ -116,6 +132,16 @@ scripts:
           cp "libraries/net/neoforged/neoforge/$version/unix_args.txt" launch_args.txt
           rm -f run.sh run.bat user_jvm_args.txt installer.jar.log
           ;;
+        fabric-loader)
+          installer=2.0.1
+          base="https://maven.fabricmc.net/net/fabricmc/fabric-installer/$installer/fabric-installer-$installer.jar"
+          fetch "$base" "$(curl -fsSL --proto '=https' "$base.sha512")" "$work/installer.jar"
+          rm -rf libraries versions .fabric server.jar fabric-server-launch.jar
+          java -jar "$work/installer.jar" server -dir . -mcversion "$minecraft" -loader "$version" -downloadMinecraft > "$work/log" 2>&1 ||
+            { tail -30 "$work/log"; fail "Fabric could not be installed"; }
+          [ -s server.jar ] || fail "Minecraft could not be downloaded"
+          echo "-jar fabric-server-launch.jar nogui" > launch_args.txt
+          ;;
         *) fail "packs for $loader are not supported yet" ;;
       esac
       echo "Done"
@@ -130,7 +156,7 @@ variables:
     user_editable: false
     rules:
       - required
-      - 'url:https'
+      - url
   -
     sort: 2
     name: 'Pack SHA-512'
@@ -153,3 +179,25 @@ variables:
     rules:
       - nullable
       - string
+  -
+    sort: 4
+    name: 'World address'
+    description: 'Where to fetch a .tar.gz with a world to start from. Only used while there is no world.'
+    env_variable: WORLD_URL
+    default_value: ''
+    user_viewable: false
+    user_editable: false
+    rules:
+      - nullable
+      - url
+  -
+    sort: 5
+    name: 'World SHA-512'
+    description: 'What that file has to be.'
+    env_variable: WORLD_SHA512
+    default_value: ''
+    user_viewable: false
+    user_editable: false
+    rules:
+      - nullable
+      - 'regex:/^[0-9a-f]{128}$/'

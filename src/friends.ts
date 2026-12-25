@@ -60,6 +60,11 @@ export class Friends {
     return row ? { uuid: String(row.uuid), name: String(row.name) } : null;
   }
 
+  /** The user's own friends. */
+  of(user: User): Player[] {
+    return this.rows().filter((f) => f.owner_id === user.id).map(({ uuid, name }) => ({ uuid, name }));
+  }
+
   private rows(): FriendRow[] {
     return this.db
       .prepare("SELECT f.*, u.name AS owner FROM friends f JOIN users u ON u.id = f.owner_id ORDER BY f.name COLLATE NOCASE, f.id")
@@ -164,10 +169,15 @@ export class Friends {
   allow(user: User, worldId: number, uuid: string) {
     const knock = this.knock(user, worldId, uuid);
     if (user.role !== "parent") throw new UserError("Ask a parent to let them in.", 403);
+    this.invite(worldId, knock);
+  }
+
+  /** Let someone into one world, beside those they can already join. They become a friend of its owner. */
+  invite(worldId: number, player: Player) {
     const { owner_id } = this.db.prepare("SELECT owner_id FROM worlds WHERE id = ?").get(worldId) as { owner_id: number };
-    const known = this.rows().find((f) => f.owner_id === owner_id && f.uuid === uuid);
+    const known = this.rows().find((f) => f.owner_id === owner_id && f.uuid === player.uuid);
     const before = known ? this.db.prepare("SELECT world_id FROM friend_worlds WHERE friend_id = ?").all(known.id) : [];
-    this.save(owner_id, knock, known?.all_worlds ? "all" : [...new Set([...before.map((b) => Number(b.world_id)), worldId])]);
+    this.save(owner_id, player, known?.all_worlds ? "all" : [...new Set([...before.map((b) => Number(b.world_id)), worldId])]);
   }
 
   dismiss(user: User, worldId: number, uuid: string) {

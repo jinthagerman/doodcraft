@@ -13,7 +13,7 @@ const LIMIT = 20; // thin() keeps at most 17
 const AUTOMATIC = "Doodcraft: automatic";
 const BEFORE = "Doodcraft: before going back";
 // Paper makes these again from server.jar and cache/.
-const IGNORED = ["/logs/", "/crash-reports/", "/.cache/"];
+const IGNORED = ["/logs/", "/crash-reports/", "/.cache/", "/doodcraft-export*"];
 /** Paper downloads these again. A modded server doesn't, and could not start without them. */
 const IGNORED_PLAIN = [...IGNORED, "/libraries/", "/versions/"];
 

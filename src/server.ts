@@ -1,14 +1,18 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { readFile, stat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { pipeline } from "node:stream/promises";
 import { type Auth, SESSION_SECONDS } from "./auth.ts";
 import type { User } from "./db.ts";
+import type { Deck, FileReply } from "./deck.ts";
 import { UserError } from "./errors.ts";
 import type { Backups } from "./backups.ts";
 import type { Friends } from "./friends.ts";
 import type { Signal } from "./pelican.ts";
 import { isUuid, type Players } from "./players.ts";
 import { templates } from "./templates.ts";
+import type { Transfers } from "./transfers.ts";
 import type { Worlds } from "./worlds.ts";
 
 const FILES: Record<string, [file: string, type: string]> = {
@@ -17,21 +21,23 @@ const FILES: Record<string, [file: string, type: string]> = {
   "/style.css": ["style.css", "text/css; charset=utf-8"],
 };
 const COOKIE = "doodcraft";
+const LONGEST_UPLOAD_MS = 6 * 3600_000;
 
 function sessionToken(req: IncomingMessage) {
   const pair = req.headers.cookie?.split(/;\s*/).find((c) => c.startsWith(`${COOKIE}=`));
   return pair?.slice(COOKIE.length + 1);
 }
 
-async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+async function readBody(req: IncomingMessage, most = 10_000): Promise<Record<string, unknown>> {
   // Other websites cannot send this type without permission, so they cannot act for a signed-in kid.
   if (!req.headers["content-type"]?.startsWith("application/json")) throw new UserError("Expected JSON.", 415);
   let text = "";
   req.setEncoding("utf8");
   for await (const chunk of req) {
-    text += chunk;
-    if (text.length > 10_000) throw new UserError("That's too much data.", 413);
+    // The rest is still read, so that the answer gets through.
+    if (text.length <= most) text += chunk;
   }
+  if (text.length > most) throw new UserError("That's too much data.", 413);
   try {
     const body = JSON.parse(text || "{}");
     if (body && typeof body === "object" && !Array.isArray(body)) return body;
@@ -41,12 +47,14 @@ async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> 
 
 const digest = (text: string) => createHash("sha256").update(text).digest();
 
+const isFile = (data: unknown): data is FileReply => typeof (data as FileReply | null)?.file === "string";
+
 const done = async (task: unknown) => {
   await task;
   return {};
 };
 
-export function makeServer(auth: Auth, worlds: Worlds, friends: Friends, backups: Backups, players: Players, proxyToken?: string) {
+export function makeServer(auth: Auth, worlds: Worlds, friends: Friends, backups: Backups, players: Players, deck: Deck, transfers: Transfers, proxyToken?: string) {
   const setCookie = (res: ServerResponse, token: string, seconds: number) =>
     res.setHeader("Set-Cookie", `${COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${seconds}`);
 
@@ -59,6 +67,10 @@ export function makeServer(auth: Auth, worlds: Worlds, friends: Friends, backups
       const { host, uuid, name } = await readBody(req);
       return worlds.join(String(host ?? ""), String(uuid ?? ""), String(name ?? ""));
     }
+    if (path === "/api/deck" || path.startsWith("/api/deck/")) return deck.handle(req, path, readBody);
+    // The game host fetches worlds that are moved here. The address itself is the secret.
+    const transfer = /^GET \/api\/transfers\/([0-9a-f]{64})\/(pack|world)$/.exec(route);
+    if (transfer) return transfers.fetch(transfer[1]!, transfer[2]!);
     const body = req.method === "GET" ? {} : await readBody(req);
 
     if (route === "GET /api/people") return auth.users().map(({ id, name }) => ({ id, name }));
@@ -116,7 +128,7 @@ export function makeServer(auth: Auth, worlds: Worlds, friends: Friends, backups
     throw new UserError("Not found.", 404);
   }
 
-  return createServer(async (req, res) => {
+  const server = createServer(async (req, res) => {
     const path = (req.url ?? "/").split("?")[0]!;
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Referrer-Policy", "no-referrer");
@@ -131,8 +143,16 @@ export function makeServer(auth: Auth, worlds: Worlds, friends: Friends, backups
           return;
         }
         res.setHeader("Cache-Control", "no-store");
+        if (isFile(data)) {
+          res.setHeader("Content-Type", "application/gzip");
+          res.setHeader("Content-Length", data.bytes ?? (await stat(data.file)).size);
+          // If this breaks off, the connection does too, and the other side sees that bytes are missing.
+          await pipeline(createReadStream(data.file), res).catch((e) => console.error("sending a world:", e.message));
+          return;
+        }
         res.setHeader("Content-Type", "application/json");
-        res.end(JSON.stringify(data));
+        // Text is JSON already.
+        res.end(typeof data === "string" ? data : JSON.stringify(data));
         return;
       }
       const file = FILES[path];
@@ -148,4 +168,7 @@ export function makeServer(auth: Auth, worlds: Worlds, friends: Friends, backups
       res.end(JSON.stringify({ error: e instanceof UserError ? e.message : "Something went wrong. Try again." }));
     }
   });
+  // Node's own 5 minutes are too few for a big world over Wi-Fi.
+  server.requestTimeout = LONGEST_UPLOAD_MS;
+  return server;
 }

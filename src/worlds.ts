@@ -2,9 +2,9 @@ import type { Config } from "./config.ts";
 import type { Db, User, World } from "./db.ts";
 import { UserError } from "./errors.ts";
 import { guestList, recordKnock } from "./friends.ts";
-import { LOADERS, type Needs } from "./modpacks.ts";
+import { fileName, LOADERS, type Needs } from "./modpacks.ts";
 import { countPlayers } from "./ping.ts";
-import { type Pelican, PelicanError, type Server, type Signal } from "./pelican.ts";
+import { type Install, type Pelican, PelicanError, type Server, type Signal } from "./pelican.ts";
 import { acceptVelocity, escapeProperty, findTemplate, isOurSize, mergeProperties, MODDED_MEMORY, PLAIN_MEMORY } from "./templates.ts";
 
 export type Status = "building" | "asleep" | "waking" | "awake" | "stopping" | "failed" | "missing" | "unknown" | "restoring" | "broken";
@@ -13,8 +13,8 @@ export interface WorldView {
   id: number;
   name: string;
   template: string;
-  /** The pack and version players need, for a modded world. */
-  needs: { title: string; version: string; minecraft: string; loader: string } | null;
+  /** What players need for a modded world: a pack (title and version), or else these mods. */
+  needs: { title: string | null; version: string | null; minecraft: string; loader: string; mods?: string[] } | null;
   owner: string;
   status: Status;
   address: string | null;
@@ -22,6 +22,15 @@ export interface WorldView {
   canRemove: boolean;
   /** Only shown to parents. */
   backup?: { at: number | null; failed: boolean };
+}
+
+/** What to make a world from. */
+export interface Blueprint {
+  template: string;
+  disk: number;
+  cpu: number;
+  needs?: Needs;
+  install?: Install;
 }
 
 interface Seen {
@@ -73,7 +82,22 @@ export const slugify = (name: string) =>
     .slice(0, 32)
     .replace(/-+$/, "");
 
-const describeNeeds = (n: Needs) => ({ title: n.title, version: n.version, minecraft: n.minecraft, loader: LOADERS[n.loader].title });
+/** Made here from an instance that had no loader. Its Fabric is nobody else's concern. */
+export const isPlain = (n: Needs) => n.title === null && n.plain === true;
+
+const describeNeeds = (n: Needs) => ({
+  title: n.title,
+  version: n.version,
+  minecraft: n.minecraft,
+  loader: isPlain(n) ? "" : LOADERS[n.loader].title,
+  ...(n.mods && { mods: isPlain(n) ? [] : forPlayers(n).map((m) => m.file) }),
+});
+
+export const forPlayers = (n: Needs) => (n.mods ?? []).filter((m) => m.file !== n.proxyFile);
+
+const isLight = (n: Needs) => n.mods !== undefined && n.mods.every((m) => n.light?.includes(m.file));
+
+export const needsOf = (world: World): Needs | null => (world.needs ? JSON.parse(world.needs) : null);
 
 const externalId = (world: World) => `doodcraft-${world.slug}-${world.created_at}`;
 
@@ -88,6 +112,7 @@ export class Worlds {
   /** MB each world gets, or will once it has started. */
   private memory = new Map<number, number>();
   private inFlight = new Set<number>();
+  private versions = new Map<number, string>();
   private emptySince = new Map<number, number>();
   /** The guest list each world was last told. */
   private told = new Map<number, string>();
@@ -143,7 +168,7 @@ export class Worlds {
     return status;
   }
 
-  private view(world: World, user: User): WorldView {
+  view(world: World, user: User): WorldView {
     const status = this.status(world);
     const manages = user.role === "parent" || user.id === world.owner_id;
     // Anyone may wake a world so they can play in it. Only its owner or a parent may stop it for everyone.
@@ -153,8 +178,8 @@ export class Worlds {
     return {
       id: world.id,
       name: world.name,
-      template: findTemplate(world.template)?.title ?? world.template,
-      needs: world.needs ? describeNeeds(JSON.parse(world.needs)) : null,
+      template: findTemplate(world.template)?.title ?? "Moved from Prism",
+      needs: world.needs ? describeNeeds(needsOf(world)!) : null,
       owner: world.owner,
       status,
       address: this.seen.get(world.id)?.address ?? null,
@@ -174,6 +199,18 @@ export class Worlds {
     return this.all().map((w) => this.view(w, user));
   }
 
+  /** Its Minecraft version, or null while that isn't known. */
+  async minecraft(world: World): Promise<string | null> {
+    if (world.needs) return needsOf(world)!.minecraft;
+    if (!this.versions.has(world.id) && world.phase === "ready" && this.reachable) {
+      // Paper keeps each version it has run in here.
+      const names = await this.pelican.names(world.pelican_uuid!, "/versions/").catch(() => []);
+      const newest = names.filter((n) => /^\d+(\.\d+)+$/.test(n)).sort((a, b) => a.localeCompare(b, "en", { numeric: true })).at(-1);
+      if (newest) this.versions.set(world.id, newest);
+    }
+    return this.versions.get(world.id) ?? null;
+  }
+
   // ---- changing ----
 
   /** One change at a time, so limits cannot be passed by clicking quickly. */
@@ -185,51 +222,63 @@ export class Worlds {
 
   create(user: User, name: string, templateId: string): Promise<WorldView> {
     return this.exclusive(async () => {
-      name = name.replace(/\s+/g, " ").trim();
       const template = findTemplate(templateId);
       if (!template) throw new UserError("Pick what kind of world you want.");
-      if (!name) throw new UserError("Give your world a name first.");
-      if ([...name].length > 24) throw new UserError("That name is too long. Use up to 24 letters.");
-      if (/\p{C}/u.test(name)) throw new UserError("That name has letters that can't be used.");
-      const slug = slugify(name);
-      if (!slug) throw new UserError("Use some letters from A to Z or numbers in the name.");
-      const worlds = this.all();
-      if (RESERVED.has(slug) || worlds.some((w) => w.slug === slug)) {
-        throw new UserError("That name is already used. Try another one.", 409);
-      }
-      const mine = worlds.filter((w) => w.owner_id === user.id && !this.isGone(w)).length;
-      if (user.role === "kid" && mine >= this.config.maxWorldsPerKid) {
-        throw new UserError(`You already have ${mine} worlds, which is the most you can have. Ask a parent for help.`, 409);
-      }
-
-      // Saved first, so a crash cannot leave a server in Pelican that nobody knows about.
-      const { lastInsertRowid } = this.db
-        .prepare("INSERT INTO worlds (name, slug, template, owner_id, phase, created_at) VALUES (?, ?, ?, ?, 'creating', ?)")
-        .run(name, slug, template.id, user.id, this.now());
-      const { disk, cpu, pack } = template;
-      if (pack) {
-        const { title, version, minecraft, loader } = pack;
-        this.db
-          .prepare("INSERT INTO world_packs (world_id, needs) VALUES (?, ?)")
-          .run(lastInsertRowid, JSON.stringify({ title, version, minecraft, loader } satisfies Needs));
-      }
-      const world = this.get(Number(lastInsertRowid));
-      this.inFlight.add(world.id);
-      try {
-        const memory = pack ? MODDED_MEMORY : PLAIN_MEMORY;
-        this.adopt(world, await this.pelican.create({ externalId: externalId(world), name, memory, disk, cpu, pack }));
-      } catch (e) {
-        console.error(`creating ${slug}:`, (e as Error).message);
-        if (e instanceof PelicanError && e.status >= 400 && e.status < 500) {
-          this.db.prepare("DELETE FROM worlds WHERE id = ?").run(world.id);
-          throw new UserError("The server computer couldn't make that world. Ask a parent to check it.", 502);
-        }
-        // It may have been created anyway. refresh() finds out.
-      } finally {
-        this.inFlight.delete(world.id);
-      }
-      return this.view(this.get(world.id), user);
+      const { id, disk, cpu, pack } = template;
+      if (!pack) return this.make(user, name, { template: id, disk, cpu });
+      const { title, version, minecraft, loader, java, url, sha512 } = pack;
+      const needs = { title, version, minecraft, loader, url, sha512 };
+      return this.make(user, name, { template: id, disk, cpu, needs, install: { java, url, sha512, extraMods: [LOADERS[loader].proxyMod!] } });
     });
+  }
+
+  /** The name as it will be used, or a UserError if this person can't make a world with it now. */
+  checkNew(user: User, name: string): { name: string; slug: string } {
+    name = name.replace(/\s+/g, " ").trim();
+    if (!name) throw new UserError("Give your world a name first.");
+    if ([...name].length > 24) throw new UserError("That name is too long. Use up to 24 letters.");
+    if (/\p{C}/u.test(name)) throw new UserError("That name has letters that can't be used.");
+    const slug = slugify(name);
+    if (!slug) throw new UserError("Use some letters from A to Z or numbers in the name.");
+    if (RESERVED.has(slug) || this.all().some((w) => w.slug === slug)) {
+      throw new UserError("That name is already used. Try another one.", 409);
+    }
+    const mine = this.countOf(user);
+    if (user.role === "kid" && mine >= this.config.maxWorldsPerKid) {
+      throw new UserError(`You already have ${mine} worlds, which is the most you can have. Ask a parent for help.`, 409);
+    }
+    return { name, slug };
+  }
+
+  countOf(user: User) {
+    return this.all().filter((w) => w.owner_id === user.id && !this.isGone(w)).length;
+  }
+
+  /** Only inside exclusive(). `saved` is called with its id before Pelican hears of it. */
+  async make(user: User, wanted: string, { template, disk, cpu, needs, install }: Blueprint, saved?: (id: number) => void): Promise<WorldView> {
+    const { name, slug } = this.checkNew(user, wanted);
+    // Saved first, so a crash cannot leave a server in Pelican that nobody knows about.
+    const { lastInsertRowid } = this.db
+      .prepare("INSERT INTO worlds (name, slug, template, owner_id, phase, created_at) VALUES (?, ?, ?, ?, 'creating', ?)")
+      .run(name, slug, template, user.id, this.now());
+    if (needs) this.db.prepare("INSERT INTO world_packs (world_id, needs) VALUES (?, ?)").run(lastInsertRowid, JSON.stringify(needs));
+    const world = this.get(Number(lastInsertRowid));
+    saved?.(world.id);
+    this.inFlight.add(world.id);
+    try {
+      const memory = needs && !isLight(needs) ? MODDED_MEMORY : PLAIN_MEMORY;
+      this.adopt(world, await this.pelican.create({ externalId: externalId(world), name, memory, disk, cpu, install }));
+    } catch (e) {
+      console.error(`creating ${slug}:`, (e as Error).message);
+      if (e instanceof PelicanError && e.status >= 400 && e.status < 500) {
+        this.db.prepare("DELETE FROM worlds WHERE id = ?").run(world.id);
+        throw new UserError("The server computer couldn't make that world. Ask a parent to check it.", 502);
+      }
+      // It may have been created anyway. refresh() finds out.
+    } finally {
+      this.inFlight.delete(world.id);
+    }
+    return this.view(this.get(world.id), user);
   }
 
   power(user: User, id: number, signal: Signal): Promise<WorldView> {
@@ -360,6 +409,8 @@ export class Worlds {
     const world = this.get(id);
     if (user.role !== "parent" && user.id !== world.owner_id) throw new UserError(`Only ${world.owner} or a parent can do that.`, 403);
     if (!this.isGone(world)) throw new UserError("Delete this world's server in Pelican first.", 409);
+    // Or its import would wait for the world to be sent again.
+    this.db.prepare("DELETE FROM imports WHERE world_id = ?").run(id);
     this.db.prepare("DELETE FROM worlds WHERE id = ?").run(id);
   }
 
@@ -367,7 +418,7 @@ export class Worlds {
   private async start(world: World, signal: "start" | "restart" = "start"): Promise<boolean> {
     const had = this.memory.get(world.id) ?? MODDED_MEMORY;
     let memory = had;
-    if (isOurSize(had)) memory = (await this.pelican.hasMods(world.pelican_uuid!)) ? MODDED_MEMORY : PLAIN_MEMORY;
+    if (isOurSize(had)) memory = (await this.pelican.hasMods(world.pelican_uuid!, needsOf(world)?.light)) ? MODDED_MEMORY : PLAIN_MEMORY;
     // Pelican applies a change at once, and taking memory from a running world could crash it.
     if (signal === "restart") memory = Math.max(memory, had);
     if ((signal === "start" || memory > had) && !this.fits(world, memory)) return false;
@@ -401,8 +452,10 @@ export class Worlds {
     };
     // In this order: without its own sign-in check, the world must already refuse everyone but the proxy.
     if (world.needs) {
-      const { proxyMod, proxyConfig, acceptProxy } = LOADERS[(JSON.parse(world.needs) as Needs).loader];
-      if (!(await this.pelican.hasMod(world.pelican_uuid!, proxyMod.url))) throw new Error("the mod that trusts the proxy is missing");
+      const needs = needsOf(world)!;
+      const { proxyMod, proxyConfig, acceptProxy } = LOADERS[needs.loader];
+      const mod = needs.mods ? needs.proxyFile : fileName(proxyMod!.url);
+      if (!mod || !(await this.pelican.hasMod(world.pelican_uuid!, mod))) throw new Error("the mod that trusts the proxy is missing");
       await change(proxyConfig, (text) => acceptProxy(text, secret));
     } else await change(PAPER_CONFIG, (text) => acceptVelocity(text, secret));
     await change("server.properties", (text) =>
@@ -512,10 +565,17 @@ export class Worlds {
       // Pelican calls it installed however the script ended. This file is the last thing it makes.
       if (world.needs && !(await this.pelican.readFile(world.pelican_uuid!, "launch_args.txt"))) return this.setPhase(world, "failed");
       await this.configure(world);
+      // Waking from the first moment, so that nobody takes it for a world that didn't start.
+      this.settling.set(world.id, { signal: "start", until: this.now() + SETTLE_MS });
       this.setPhase(world, "ready");
       this.seen.set(world.id, { status: "asleep", address, backend });
       // If this fails the world is simply asleep, and can be started by hand.
-      await this.start(world);
+      let started = false;
+      try {
+        started = await this.start(world);
+      } finally {
+        if (!started) this.settling.delete(world.id);
+      }
       return;
     }
     // A server that was restored in Pelican is usable again.
@@ -531,11 +591,12 @@ export class Worlds {
   private async configure(world: World) {
     const uuid = world.pelican_uuid!;
     const old = await this.pelican.readFile(uuid, "server.properties");
-    const settings = { ...findTemplate(world.template)?.properties, motd: escapeProperty(world.name), ...GUESTS_ONLY };
+    const settings = { ...findTemplate(world.template)?.properties, ...needsOf(world)?.properties, motd: escapeProperty(world.name), ...GUESTS_ONLY };
     await this.pelican.writeFile(uuid, "server.properties", mergeProperties(old, settings));
     await this.pelican.writeFile(uuid, "eula.txt", "eula=true\n");
-    if (world.needs && !this.config.proxy) {
-      const { proxyConfig, acceptProxy } = LOADERS[(JSON.parse(world.needs) as Needs).loader];
+    const loader = needsOf(world)?.loader;
+    if (loader === "neoforge" && !this.config.proxy) {
+      const { proxyConfig, acceptProxy } = LOADERS[loader];
       await this.pelican.writeFile(uuid, proxyConfig, acceptProxy(""));
     }
   }

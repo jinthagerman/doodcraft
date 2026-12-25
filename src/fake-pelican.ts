@@ -2,7 +2,7 @@
  * A stand-in for a Pelican panel, for the demo and the tests. It speaks the same HTTP API as Pelican 1.x for the
  * routes doodcraft uses, but runs no Minecraft: servers only pretend to install and start.
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Server } from "./pelican.ts";
@@ -19,6 +19,8 @@ interface FakeServer {
   commands: string[];
   environment: Record<string, string>;
   timer?: NodeJS.Timeout;
+  /** The archive with its world, for one that was moved here. */
+  world?: Buffer;
   limits: Server["limits"];
   backupLimit: number;
   backups: FakeBackup[];
@@ -99,13 +101,32 @@ export async function startFakePelican(options: FakeOptions) {
       port, state: "offline", files: new Map(), commands: [], environment: body.environment, limits: { threads: null, ...body.limits }, backupLimit: body.feature_limits.backups, backups: [], activity: [],
     };
     servers.set(server.id, server);
-    later(server, installMs, () => {
+    later(server, installMs, async () => {
+      if (body.environment.WORLD_URL) {
+        // As the real installer does: fetch both, and check them.
+        const get = async (what: string) => {
+          const reply = await fetch(body.environment[`${what}_URL`]);
+          const data = Buffer.from(await reply.arrayBuffer());
+          return createHash("sha512").update(data).digest("hex") === body.environment[`${what}_SHA512`] ? data : undefined;
+        };
+        const [pack, world] = await Promise.all([get("PACK"), get("WORLD")]).catch(() => []);
+        if (!pack || !world) return void (server.status = "install_failed");
+        for (const { path } of JSON.parse(pack.toString()).files) server.files.set(path, "");
+        server.files.set("world/level.dat", "");
+        server.files.set("launch_args.txt", "-jar x");
+        server.files.set("server.properties", "server-port=25565\n");
+        server.world = world;
+        return void (server.status = null);
+      }
       server.status = null;
       if (body.egg === 2) {
         server.files.set("mods/Pack.jar", "");
         if (fake.spoil !== "install") server.files.set("launch_args.txt", "-jar x");
         for (const mod of body.environment.EXTRA_MODS.split(" ").filter((s: string) => s.startsWith("https:"))) server.files.set(`mods/${mod.split("/").pop()}`, "");
-      } else server.files.set("server.properties", "#Minecraft server properties\ngamemode=survival\nserver-port=25565\nmotd=A Minecraft Server\n");
+        return;
+      }
+      server.files.set("versions/26.4.1/paper-26.4.1.jar", "");
+      server.files.set("server.properties", "#Minecraft server properties\ngamemode=survival\nserver-port=25565\nmotd=A Minecraft Server\n");
     });
     return server;
   }
@@ -161,6 +182,12 @@ export async function startFakePelican(options: FakeOptions) {
 
   function handle(method: string, url: URL, auth: string | undefined, text: string): unknown {
     const route = `${method} ${url.pathname}`;
+    if (route === "GET /download/file") {
+      const [, id, file] = /^(\d+)-(.+)$/.exec(url.searchParams.get("token") ?? "") ?? [];
+      const server = servers.get(Number(id));
+      // A world that was moved here comes back as it was sent.
+      return server?.world ?? server?.files.get(file!);
+    }
     const isApp = url.pathname.startsWith("/api/application/");
     if (auth !== `Bearer ${isApp ? options.appKey : options.clientKey}`) throw new Refusal(401, "Unauthenticated.");
     const include = url.searchParams.get("include") === "allocations";
@@ -222,6 +249,16 @@ export async function startFakePelican(options: FakeOptions) {
         case "GET files/contents":
           if (!server.files.has(file)) throw new Refusal(500, "An unexpected error was encountered.");
           return server.files.get(file);
+        case "POST files/compress": {
+          const { files, name, extension } = JSON.parse(text);
+          server.files.set(`${name}.${extension}`, `pretend archive of ${files}`);
+          return { object: "file_object", attributes: { name: `${name}.${extension}` } };
+        }
+        case "POST files/delete":
+          for (const name of JSON.parse(text).files) server.files.delete(name);
+          return undefined;
+        case "GET files/download":
+          return { object: "signed_url", attributes: { url: `${fake.url}/download/file?token=${server.id}-${file}` } };
         case "POST files/write":
           server.files.set(file, text);
           return undefined;
@@ -240,7 +277,7 @@ export async function startFakePelican(options: FakeOptions) {
       const reply = handle(req.method!, url, req.headers.authorization, text);
       if (sabotage === "drop-after") return void req.socket.destroy();
       res.statusCode = reply === undefined ? 204 : 200;
-      res.end(typeof reply === "string" ? reply : reply === undefined ? undefined : JSON.stringify(reply));
+      res.end(typeof reply === "string" || Buffer.isBuffer(reply) ? reply : reply === undefined ? undefined : JSON.stringify(reply));
     } catch (e) {
       res.statusCode = e instanceof Refusal ? e.status : 500;
       res.end(JSON.stringify({ errors: [{ detail: (e as Error).message }] }));

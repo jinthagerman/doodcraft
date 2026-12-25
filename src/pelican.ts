@@ -1,6 +1,5 @@
 /** The parts of Pelican Panel 1.x's API that doodcraft uses. */
 import type { Config } from "./config.ts";
-import { fileName, LOADERS, type Modpack } from "./modpacks.ts";
 
 export type Signal = "start" | "stop" | "restart";
 
@@ -38,6 +37,17 @@ export class PelicanError extends Error {
   }
 }
 
+/** What nas/modpack-egg.yaml installs. */
+export interface Install {
+  java: number;
+  /** A Modrinth pack, or only the index out of one. */
+  url: string;
+  sha512: string;
+  extraMods?: { url: string; sha512: string }[];
+  /** A .tar.gz with a world to start from. */
+  world?: { url: string; sha512: string };
+}
+
 interface Item<T> {
   attributes: T;
 }
@@ -54,7 +64,7 @@ export class Pelican {
     this.config = config;
   }
 
-  private async request(method: string, path: string, body?: unknown, text?: string): Promise<Response> {
+  private async request(method: string, path: string, body?: unknown, text?: string, timeout = 20_000): Promise<Response> {
     const key = path.startsWith("/api/application") ? this.config.appKey : this.config.clientKey;
     let response: Response;
     try {
@@ -67,7 +77,7 @@ export class Pelican {
         },
         body: text ?? (body === undefined ? undefined : JSON.stringify(body)),
         redirect: "error",
-        signal: AbortSignal.timeout(20_000),
+        signal: AbortSignal.timeout(timeout),
       });
     } catch (e) {
       throw new PelicanError(0, `${method} ${path}: no answer (${(e as Error).message})`);
@@ -93,12 +103,12 @@ export class Pelican {
     return this.eggs.get(name)!;
   }
 
-  async create(world: { externalId: string; name: string; memory: number; disk: number; cpu: number; pack?: Modpack }): Promise<Server> {
+  async create(world: { externalId: string; name: string; memory: number; disk: number; cpu: number; install?: Install }): Promise<Server> {
     const reply = await this.json<Item<Server>>("POST", "/api/application/servers", {
       external_id: world.externalId,
       name: world.name,
       user: this.config.ownerId,
-      ...(world.pack ? await this.modded(world.pack) : await this.plain()),
+      ...(world.install ? await this.modded(world.install) : await this.plain()),
       limits: { memory: world.memory, swap: 0, disk: world.disk, io: 500, cpu: world.cpu },
       feature_limits: { databases: 0, allocations: 0, backups: 20 },
       deploy: { tags: [], dedicated_ip: false, port_range: [this.config.portRange] },
@@ -122,13 +132,17 @@ export class Pelican {
     };
   }
 
-  private async modded(pack: Modpack) {
-    const { proxyMod } = LOADERS[pack.loader];
+  private async modded({ java, url, sha512, extraMods, world }: Install) {
     return {
       egg: await this.findEgg(MODPACK_EGG),
       startup: `${JAVA} @launch_args.txt`,
-      docker_image: `ghcr.io/pelican-eggs/yolks:java_${pack.java}`,
-      environment: { PACK_URL: pack.url, PACK_SHA512: pack.sha512, EXTRA_MODS: `${proxyMod.url} ${proxyMod.sha512}` },
+      docker_image: `ghcr.io/pelican-eggs/yolks:java_${java}`,
+      environment: {
+        PACK_URL: url,
+        PACK_SHA512: sha512,
+        ...(extraMods && { EXTRA_MODS: extraMods.map((m) => `${m.url} ${m.sha512}`).join(" ") }),
+        ...(world && { WORLD_URL: world.url, WORLD_SHA512: world.sha512 }),
+      },
     };
   }
 
@@ -171,20 +185,20 @@ export class Pelican {
     await this.request("POST", `/api/client/servers/${uuid}/command`, { command });
   }
 
-  private async names(uuid: string, directory: string): Promise<string[]> {
+  async names(uuid: string, directory: string): Promise<string[]> {
     const path = `/api/client/servers/${uuid}/files/list?directory=${encodeURIComponent(directory)}`;
     return (await this.json<{ data: Item<{ name: string }>[] }>("GET", path)).data.map((f) => f.attributes.name);
   }
 
-  async hasMod(uuid: string, url: string): Promise<boolean> {
-    return (await this.names(uuid, "/mods/")).includes(fileName(url));
+  async hasMod(uuid: string, file: string): Promise<boolean> {
+    return (await this.names(uuid, "/mods/")).includes(file);
   }
 
-  /** Whether anything is installed in its mods or plugins folder. */
-  async hasMods(uuid: string): Promise<boolean> {
+  /** Whether anything else than these is installed in its mods or plugins folder. */
+  async hasMods(uuid: string, except: string[] = []): Promise<boolean> {
     const folders = (await this.names(uuid, "/")).filter((name) => name === "mods" || name === "plugins");
     const inside = await Promise.all(folders.map((folder) => this.names(uuid, `/${folder}/`)));
-    return inside.flat().some((name) => /\.jar$/i.test(name));
+    return inside.flat().some((name) => /\.jar$/i.test(name) && !except.includes(name));
   }
 
   /** A file's text, or "" if it does not exist. */
@@ -201,6 +215,29 @@ export class Pelican {
   async writeFile(uuid: string, file: string, text: string) {
     const path = `/api/client/servers/${uuid}/files/write?file=${encodeURIComponent(file)}`;
     await this.request("POST", path, undefined, text);
+  }
+
+  /** Pack folders into one .tar.gz beside them. Answers when it is done. */
+  async compress(uuid: string, files: string[], name: string): Promise<string> {
+    const path = `/api/client/servers/${uuid}/files/compress`;
+    const reply = await this.request("POST", path, { root: "/", files, name, extension: "tar.gz" }, undefined, 15 * 60_000);
+    return ((await reply.json()) as Item<{ name: string }>).attributes.name;
+  }
+
+  async deleteFiles(uuid: string, files: string[]) {
+    await this.request("POST", `/api/client/servers/${uuid}/files/delete`, { root: "/", files });
+  }
+
+  /** A file of any size, straight from the game host. */
+  async download(uuid: string, file: string): Promise<ReadableStream<Uint8Array>> {
+    const path = `/api/client/servers/${uuid}/files/download?file=${encodeURIComponent(file)}`;
+    let { url } = (await this.json<Item<{ url: string }>>("GET", path)).attributes;
+    if (this.config.wingsUrl) url = this.config.wingsUrl + url.replace(/^https?:\/\/[^/]+/, "");
+    const response = await fetch(url, { redirect: "error" }).catch((e) => {
+      throw new PelicanError(0, `download: no answer (${(e as Error).message})`);
+    });
+    if (!response.ok || !response.body) throw new PelicanError(response.status, `download: ${response.status}`);
+    return response.body;
   }
 
   /** Worlds made in an older doodcraft, or by hand, may keep fewer. */

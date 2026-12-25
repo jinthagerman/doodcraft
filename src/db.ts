@@ -55,6 +55,13 @@ export function openDb(path: string): Db {
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       expires_at INTEGER NOT NULL
     );
+    -- Steam Machines and such that act for someone. They only get to /api/deck/.
+    CREATE TABLE IF NOT EXISTS devices (
+      token_hash TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      used_at INTEGER NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS worlds (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT NOT NULL,
@@ -106,6 +113,18 @@ export function openDb(path: string): Db {
     CREATE TABLE IF NOT EXISTS world_packs (
       world_id INTEGER PRIMARY KEY REFERENCES worlds(id) ON DELETE CASCADE,
       needs TEXT NOT NULL
+    );
+    -- Worlds being moved here from a Prism instance. See imports.ts.
+    CREATE TABLE IF NOT EXISTS imports (
+      id TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      plan TEXT NOT NULL,
+      -- In the addresses the game host fetches the world from.
+      secret TEXT NOT NULL UNIQUE,
+      world_id INTEGER REFERENCES worlds(id) ON DELETE SET NULL,
+      worked INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL
     );
     CREATE TRIGGER IF NOT EXISTS world_backups_row AFTER INSERT ON worlds BEGIN
       INSERT INTO world_backups (world_id, changed_at) VALUES (new.id, new.created_at);

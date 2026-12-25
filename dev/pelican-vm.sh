@@ -71,6 +71,8 @@ setting PELICAN_CLIENT_KEY "$(get client_key)"
 setting PELICAN_OWNER_ID "$(get owner)"
 setting PORT_RANGE "$FIRST_PORT-$LAST_PORT"
 setting JOIN_HOST localhost
+setting DOODCRAFT_URL "http://$(vm ip -4 route show default | awk '{print $3}'):8080" # this Mac, as the VM sees it
+setting WINGS_URL "http://localhost:$WINGS_PORT"
 setting MAX_AWAKE_MEMORY_MB 6144 # two worlds fit in the VM
 [ -z "$(get password)" ] || setting PELICAN_TEST_PASSWORD "$(get password)"
 
