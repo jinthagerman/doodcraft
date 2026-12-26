@@ -81,6 +81,14 @@ for _ in $(seq 60); do
 done
 [ -n "${ready:-}" ] || { journalctl -u wings -n 20 --no-pager >&2; fail "Wings did not start"; }
 
+if [ "$(get PROXY)" = no ]; then
+  # Players connect to the first game host, which reaches the worlds here over the home network.
+  echo
+  echo "Ready. Worlds will use this machine when there is more room here, or when another one is off."
+  echo "Forward nothing on your router to it. This folder holds keys and is no longer needed. Delete it here and on the NAS: rm -r '$PWD'"
+  exit 0
+fi
+
 echo "== Velocity"
 PROXY_TOKEN=$(get PROXY_TOKEN) VELOCITY_SECRET=$(get VELOCITY_SECRET) DOODCRAFT_URL=http://$NAS_IP:8080 bash ./velocity.sh ./proxy
 code=$(curl -s -m 10 -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{}' \

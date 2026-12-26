@@ -1,13 +1,15 @@
-import type { Config } from "./config.ts";
-import type { Db, User, World } from "./db.ts";
+import { randomBytes, randomUUID } from "node:crypto";
+import type { Config, Host } from "./config.ts";
+import type { Copy, Db, Move, User, World } from "./db.ts";
 import { UserError } from "./errors.ts";
 import { guestList, recordKnock } from "./friends.ts";
+import type { Hosts } from "./hosts.ts";
 import { fileName, LOADERS, type Needs } from "./modpacks.ts";
 import { countPlayers } from "./ping.ts";
 import { type Install, type Pelican, PelicanError, type Server, type Signal } from "./pelican.ts";
 import { acceptVelocity, escapeProperty, findTemplate, isOurSize, mergeProperties, MODDED_MEMORY, PLAIN_MEMORY } from "./templates.ts";
 
-export type Status = "building" | "asleep" | "waking" | "awake" | "stopping" | "failed" | "missing" | "unknown" | "restoring" | "broken";
+export type Status = "building" | "asleep" | "waking" | "awake" | "stopping" | "failed" | "missing" | "unknown" | "restoring" | "broken" | "moving";
 
 export interface WorldView {
   id: number;
@@ -20,8 +22,14 @@ export interface WorldView {
   address: string | null;
   actions: Signal[];
   canRemove: boolean;
+  /** Something to tell the person about it. */
+  note: string | null;
   /** Only shown to parents. */
   backup?: { at: number | null; failed: boolean };
+  /** Only shown to parents, and only when there are several. */
+  host?: string;
+  /** Its host is off, and a parent may go on from the last backup on another one. */
+  canRescue?: boolean;
 }
 
 /** What to make a world from. */
@@ -39,6 +47,9 @@ interface Seen {
   /** Where doodcraft and the proxy find it. */
   backend?: Backend;
 }
+/** full: no host has room. moving: it wakes on another host in a minute. */
+type Started = "started" | "moving" | "full";
+
 export interface Backend {
   host: string;
   port: number;
@@ -104,6 +115,7 @@ const externalId = (world: World) => `doodcraft-${world.slug}-${world.created_at
 export class Worlds {
   private db: Db;
   private pelican: Pelican;
+  private hosts: Hosts;
   private config: Config;
   private now: () => number;
   private countPlayers: typeof countPlayers;
@@ -111,6 +123,15 @@ export class Worlds {
   private settling = new Map<number, { signal: Signal; until: number }>();
   /** MB each world gets, or will once it has started. */
   private memory = new Map<number, number>();
+  /** The host each world is on, by Pelican's number, and the same for its old copies by theirs. */
+  private place = new Map<number, number>();
+  private copyPlace = new Map<number, number>();
+  /** Old copies that run although they shouldn't, until they have been stopped. */
+  readonly strays = new Map<number, { host: number; memory: number }>();
+  /** What went wrong with a world last, until it is started again. */
+  readonly notes = new Map<number, string>();
+  /** Called with a world that has to be moved. */
+  onMove: (id: number) => void = () => {};
   private inFlight = new Set<number>();
   private versions = new Map<number, string>();
   private emptySince = new Map<number, number>();
@@ -125,9 +146,10 @@ export class Worlds {
   private queue: Promise<unknown> = Promise.resolve();
   reachable = true;
 
-  constructor(db: Db, pelican: Pelican, config: Config, now = Date.now, count = countPlayers) {
+  constructor(db: Db, pelican: Pelican, hosts: Hosts, config: Config, now = Date.now, count = countPlayers) {
     this.db = db;
     this.pelican = pelican;
+    this.hosts = hosts;
     this.config = config;
     this.now = now;
     this.countPlayers = count;
@@ -155,10 +177,39 @@ export class Worlds {
     return this.liveStatus(world);
   }
 
+  /** Undefined while that isn't known, and where Pelican looks after its only host. */
+  hostOf(world: World): number | undefined {
+    return this.hosts.all.length ? this.place.get(world.id) : undefined;
+  }
+
+  hostOfCopy(copy: Copy): number | undefined {
+    return this.copyPlace.get(copy.pelican_id);
+  }
+
+  /** Its servers on hosts it has left. */
+  copies(id: number): Copy[] {
+    return this.db.prepare("SELECT * FROM world_copies WHERE world_id = ?").all(id) as unknown as Copy[];
+  }
+
+  isHere(world: World) {
+    return this.hosts.isUp(this.hostOf(world));
+  }
+
+  /** Whether another host could take it, though its own is off. */
+  private canLeave(world: World) {
+    return world.changed_at === null && world.newest !== null;
+  }
+
+  /** Its host is off and holds something that is in no backup. */
+  isStranded(world: World) {
+    return world.phase === "ready" && !world.moving && !this.isHere(world) && !this.canLeave(world);
+  }
+
   /** What its server is doing, whether or not players may use it. */
   liveStatus(world: World): Status {
     if (world.phase === "creating" || world.phase === "installing") return "building";
     if (world.phase !== "ready") return world.phase;
+    if (world.moving) return (JSON.parse(world.moving) as Move).then === "stay" ? "restoring" : "moving";
     const status = this.seen.get(world.id)?.status ?? "unknown";
     const recent = this.settling.get(world.id);
     if (recent && recent.until > this.now()) {
@@ -185,13 +236,23 @@ export class Worlds {
       address: this.seen.get(world.id)?.address ?? null,
       actions,
       canRemove: manages && this.isGone(world),
+      note: this.note(world, user),
+      ...(user.role === "parent" && this.hosts.several && { host: this.hosts.find(this.hostOf(world))?.name, canRescue: this.isStranded(world) }),
       ...(user.role === "parent" && world.phase === "ready" && { backup: { at: world.saved_at, failed: world.backup_failed === 1 } }),
     };
   }
 
   /** Nothing is left in Pelican, so forgetting it cannot lose anyone's buildings. */
   private isGone(world: World) {
-    return world.phase === "missing" || (world.phase === "failed" && world.pelican_id === null);
+    return (world.phase === "missing" && !this.copies(world.id).length) || (world.phase === "failed" && world.pelican_id === null);
+  }
+
+  private note(world: World, user: User): string | null {
+    if (world.phase === "missing" && this.copies(world.id).length) return "There is still an old copy of it in Pelican.";
+    if (!this.isStranded(world)) return this.notes.get(world.id) ?? null;
+    if (user.role !== "parent") return "The computer it lives on is off. Ask a parent.";
+    const last = world.newest ? "What was built after the last backup is only on that computer." : "It hasn't been backed up yet.";
+    return `The computer it lives on is off. ${last}`;
   }
 
   async list(user: User): Promise<WorldView[]> {
@@ -257,6 +318,14 @@ export class Worlds {
   /** Only inside exclusive(). `saved` is called with its id before Pelican hears of it. */
   async make(user: User, wanted: string, { template, disk, cpu, needs, install }: Blueprint, saved?: (id: number) => void): Promise<WorldView> {
     const { name, slug } = this.checkNew(user, wanted);
+    const memory = needs && !isLight(needs) ? MODDED_MEMORY : PLAIN_MEMORY;
+    let host: Host | undefined;
+    if (this.hosts.all.length) {
+      await this.refresh();
+      // Even a full one will do. The world is built there, and can move when it is woken.
+      host = this.pickHost(memory) ?? this.pickHost(-Infinity);
+      if (!host) throw new UserError("The server computers are off. Ask a parent.", 502);
+    }
     // Saved first, so a crash cannot leave a server in Pelican that nobody knows about.
     const { lastInsertRowid } = this.db
       .prepare("INSERT INTO worlds (name, slug, template, owner_id, phase, created_at) VALUES (?, ?, ?, ?, 'creating', ?)")
@@ -266,8 +335,7 @@ export class Worlds {
     saved?.(world.id);
     this.inFlight.add(world.id);
     try {
-      const memory = needs && !isLight(needs) ? MODDED_MEMORY : PLAIN_MEMORY;
-      this.adopt(world, await this.pelican.create({ externalId: externalId(world), name, memory, disk, cpu, install }));
+      this.adopt(world, await this.pelican.create({ externalId: externalId(world), name, memory, disk, cpu, install, host: host?.id }));
     } catch (e) {
       console.error(`creating ${slug}:`, (e as Error).message);
       if (e instanceof PelicanError && e.status >= 400 && e.status < 500) {
@@ -292,16 +360,17 @@ export class Worlds {
         if (!this.reachable) throw new UserError("Can't reach the server computer right now.", 502);
         throw new UserError("That world is busy or has already done that.", 409);
       }
-      let room = true;
+      let started: Started = "started";
       try {
         if (signal === "stop") await this.signal(world, signal);
-        else room = await this.start(world, signal);
+        else started = await this.start(world, signal);
       } catch (e) {
+        if (e instanceof UserError) throw e;
         console.error(`${signal} ${world.slug}:`, (e as Error).message);
         throw new UserError("The server computer didn't answer. Try again in a moment.", 502);
       }
-      if (!room) throw new UserError("Too many worlds are awake. Put another one to sleep first.", 409);
-      return this.view(world, user);
+      if (started === "full") throw new UserError("Too many worlds are awake. Put another one to sleep first.", 409);
+      return this.view(this.get(id), user);
     });
   }
 
@@ -326,22 +395,28 @@ export class Worlds {
 
     return this.exclusive(async () => {
       await this.refresh();
-      const status = this.status(world);
+      const now = this.get(world.id);
+      const status = this.status(now);
       const backend = this.seen.get(world.id)?.backend;
+      const moving = new UserError(`${world.name} is moving to another computer. Try again in a minute.`, 409);
+      if (status === "moving") throw moving;
+      if (this.isStranded(now)) throw new UserError(`The computer ${world.name} lives on is off. Ask a parent.`, 502);
       if (status === "stopping") throw new UserError(`${world.name} is just going to sleep. Try again in a few seconds.`, 409);
       if (status === "restoring") throw new UserError(`${world.name} is being put back to an older backup. Try again in a minute.`, 409);
       if (!backend || !["asleep", "waking", "awake"].includes(status)) {
         throw new UserError(`${world.name} isn't working right now. Ask a parent to check it.`, 502);
       }
       if (status === "asleep") {
-        let room: boolean;
+        let started: Started;
         try {
-          room = await this.start(world);
+          started = await this.start(now);
         } catch (e) {
+          if (e instanceof UserError) throw e;
           console.error(`waking ${slug}:`, (e as Error).message);
           throw new UserError(`${world.name} didn't wake up. Try again in a moment.`, 502);
         }
-        if (!room) throw new UserError("Too many worlds are awake. Put another one to sleep first.", 409);
+        if (started === "full") throw new UserError("Too many worlds are awake. Put another one to sleep first.", 409);
+        if (started === "moving") throw moving;
       }
       // The world checks its own list too. If it can't be told, it may still know this player.
       if (status === "awake") {
@@ -414,14 +489,109 @@ export class Worlds {
     this.db.prepare("DELETE FROM worlds WHERE id = ?").run(id);
   }
 
-  /** Start or restart it with the memory it needs now. False if there is no room for that. */
-  private async start(world: World, signal: "start" | "restart" = "start"): Promise<boolean> {
+  // ---- hosts ----
+
+  /** MB that worlds use on a host, or soon will. */
+  private used(host: number | undefined, except?: number): number {
+    let sum = 0;
+    for (const w of this.all()) {
+      if (w.id === except || w.phase !== "ready") continue;
+      const move = w.moving ? (JSON.parse(w.moving) as Move) : undefined;
+      if (move) sum += move.then === "start" && move.host === host ? move.memory : 0;
+      else if (this.hostOf(w) === host && !["asleep", "restoring", "broken"].includes(this.status(w))) sum += this.memory.get(w.id) ?? MODDED_MEMORY;
+    }
+    for (const stray of this.strays.values()) if (stray.host === host) sum += stray.memory;
+    return sum;
+  }
+
+  /** The one with the most room, if any has enough. */
+  private pickHost(memory: number, except?: number): Host | undefined {
+    const free = (h: Host) => h.memory - this.used(h.id);
+    return this.hosts.all
+      .filter((h) => h.id !== except && this.hosts.isUp(h.id) && free(h) >= memory)
+      .sort((a, b) => free(b) - free(a))[0];
+  }
+
+  /** Send it to a host with room, or say why not. Only inside exclusive(), or while it is held. Answers before it has moved. */
+  moveOrSay(world: World, { from, then }: Pick<Move, "from" | "then">) {
+    const here = this.hostOf(world);
+    const memory = this.memory.get(world.id) ?? MODDED_MEMORY;
+    // To go back to a backup it can stay where it is, however full that is.
+    const stays = then === "stay" && this.isHere(world);
+    const host = stays ? this.place.get(world.id) : (this.pickHost(memory, here) ?? (then === "stay" ? this.pickHost(-Infinity, here) : undefined))?.id;
+    if (host === undefined) throw new UserError("No other computer has room for it right now. Put another world to sleep first.", 409);
+    if (!this.config.ownUrl) throw new UserError("That needs DOODCRAFT_URL to be set. Ask a parent.", 409);
+    this.beginMove(world, host, memory, { from, then });
+  }
+
+  private beginMove(world: World, host: number, memory: number, { from, then }: Pick<Move, "from" | "then">) {
+    const move: Move = { id: randomUUID(), secret: randomBytes(32).toString("hex"), host, memory, from, then, tries: 0 };
+    this.notes.delete(world.id);
+    this.set(world.id, "moving", JSON.stringify(move));
+    console.log(`${world.slug} is ${then === "start" ? "moving to" : "being put back on"} ${this.hosts.find(host)?.name ?? "its host"}`);
+    this.onMove(world.id);
+  }
+
+  /** The other server has the world now. Everything changes over at once, or not at all. */
+  arrive(id: number, move: Move): Promise<void> {
+    return this.exclusive(async () => {
+      const world = this.get(id);
+      const to = move.to!;
+      const left = world.pelican_id !== to.id;
+      this.db.exec("BEGIN");
+      try {
+        if (left) {
+          this.db.prepare("DELETE FROM world_copies WHERE pelican_id = ?").run(to.id);
+          this.db
+            .prepare("INSERT OR REPLACE INTO world_copies (pelican_id, pelican_uuid, world_id, unsaved) VALUES (?, ?, ?, ?)")
+            .run(world.pelican_id, world.pelican_uuid, id, world.changed_at === null ? 0 : 1);
+          this.db.prepare("UPDATE worlds SET pelican_id = ?, pelican_uuid = ? WHERE id = ?").run(to.id, to.uuid, id);
+        }
+        this.db
+          .prepare("UPDATE world_backups SET moving = NULL, newest = ?, changed_at = NULL, broken = 0, saving_off = 0, backup_failed = 0 WHERE world_id = ?")
+          .run(move.from!, id);
+        this.db.exec("COMMIT");
+      } catch (e) {
+        this.db.exec("ROLLBACK");
+        throw e;
+      }
+      this.strays.delete(to.id);
+      for (const known of [this.versions, this.told, this.settling, this.emptySince, this.seen]) known.delete(id);
+      console.log(`${world.slug} has arrived`);
+      // Waking from the first moment, so that nobody takes it for a world that didn't start.
+      if (move.then === "start") this.settling.set(id, { signal: "start", until: this.now() + SETTLE_MS });
+      await this.refreshAnew();
+      if (left) {
+        // So that nobody deletes the wrong one of the two in Pelican.
+        for (const [server, name] of [[world.pelican_id!, `${world.name} (old copy)`], [to.id, world.name]] as const) {
+          await this.pelican.rename(server, name).catch((e) => console.error(`renaming ${world.slug}:`, (e as Error).message));
+        }
+      }
+      if (move.then !== "start") return;
+      const started = await this.start(this.get(id), "start", false).catch((e) => console.error(`waking ${world.slug}:`, (e as Error).message));
+      if (started === "started") return;
+      this.settling.delete(id);
+      this.notes.set(id, "It has moved, but didn't wake up. Try again.");
+    });
+  }
+
+  /** Start or restart it with the memory it needs now, on another host if its own is full or off. */
+  private async start(world: World, signal: "start" | "restart" = "start", mayMove = true): Promise<Started> {
+    const here = this.isHere(world);
     const had = this.memory.get(world.id) ?? MODDED_MEMORY;
     let memory = had;
-    if (isOurSize(had)) memory = (await this.pelican.hasMods(world.pelican_uuid!, needsOf(world)?.light)) ? MODDED_MEMORY : PLAIN_MEMORY;
+    if (here && isOurSize(had)) memory = (await this.pelican.hasMods(world.pelican_uuid!, needsOf(world)?.light)) ? MODDED_MEMORY : PLAIN_MEMORY;
     // Pelican applies a change at once, and taking memory from a running world could crash it.
     if (signal === "restart") memory = Math.max(memory, had);
-    if ((signal === "start" || memory > had) && !this.fits(world, memory)) return false;
+    if ((signal === "start" || memory > had) && !(here && this.fits(world, memory))) {
+      if (signal === "restart" || !mayMove || !this.hosts.several) return "full";
+      if (!here && !this.canLeave(world)) throw new UserError("The computer it lives on is off. Ask a parent.", 502);
+      const host = this.pickHost(memory, this.hostOf(world));
+      if (!host) return "full";
+      this.beginMove(world, host.id, memory, { then: "start" });
+      return "moving";
+    }
+    this.notes.delete(world.id);
     // Counted from the moment it was found to fit, so two worlds cannot both take the last free memory.
     this.settling.set(world.id, { signal, until: this.now() + SETTLE_MS });
     this.memory.set(world.id, memory);
@@ -429,14 +599,14 @@ export class Worlds {
       if (memory !== had) await this.pelican.setMemory(world.pelican_id!, memory);
       if (signal === "restart") {
         await this.signal(world, signal);
-        return true;
+        return "started";
       }
       const guests = this.guests(world);
       await this.pelican.writeFile(world.pelican_uuid!, "whitelist.json", guests);
       this.told.set(world.id, guests);
       if (this.config.proxy) await this.joinProxy(world, this.config.proxy.secret);
       await this.signal(world, "start");
-      return true;
+      return "started";
     } catch (e) {
       this.settling.delete(world.id);
       throw e;
@@ -475,7 +645,7 @@ export class Worlds {
     }
   }
 
-  set(id: number, column: "changed_at" | "saved_at" | "backup_failed" | "saving_off" | "restoring", value: number | string | null) {
+  set(id: number, column: "changed_at" | "saved_at" | "backup_failed" | "saving_off" | "restoring" | "newest" | "moving", value: number | string | null) {
     this.db.prepare(`UPDATE world_backups SET ${column} = ? WHERE world_id = ?`).run(value, id);
   }
 
@@ -484,10 +654,8 @@ export class Worlds {
   }
 
   private fits(world: World, memory: number) {
-    const used = this.all()
-      .filter((w) => w.id !== world.id && w.phase === "ready" && !["asleep", "restoring", "broken"].includes(this.status(w)))
-      .reduce((sum, w) => sum + (this.memory.get(w.id) ?? MODDED_MEMORY), 0);
-    return used + memory <= this.config.maxAwakeMemory;
+    const host = this.hostOf(world);
+    return this.used(host, world.id) + memory <= this.hosts.room(host);
   }
 
   // ---- keeping up with Pelican ----
@@ -525,10 +693,25 @@ export class Worlds {
     return this.refreshing;
   }
 
+  /** Like refresh(), but certainly knows of what was changed before it was called. */
+  async refreshAnew(): Promise<void> {
+    await this.refreshing;
+    await this.refresh();
+  }
+
   private async sync() {
+    await this.hosts.check();
     const worlds = this.all(); // read before asking, so a world made meanwhile is not taken for missing
     if (!worlds.length) return;
     const servers = new Map((await this.pelican.list()).map((s) => [s.id, s]));
+    for (const world of worlds) {
+      const server = servers.get(world.pelican_id ?? -1);
+      if (server) this.place.set(world.id, server.node);
+      for (const { pelican_id } of this.copies(world.id)) {
+        const copy = servers.get(pelican_id);
+        if (copy) this.copyPlace.set(pelican_id, copy.node);
+      }
+    }
     await Promise.all(
       worlds.map(async (world) => {
         try {
@@ -555,6 +738,11 @@ export class Worlds {
     // This answer may be older than a change that was just made.
     if ((this.settling.get(world.id)?.until ?? 0) <= this.now()) this.memory.set(world.id, server.limits.memory);
 
+    if (!this.isHere(world)) {
+      const elsewhere = this.canLeave(world) && this.hosts.all.some((h) => this.hosts.isUp(h.id));
+      this.settling.delete(world.id);
+      return void this.seen.set(world.id, { status: elsewhere ? "asleep" : "unknown", address, backend });
+    }
     if (server.status !== null) {
       if (world.phase === "installing" && server.status === "install_failed") this.setPhase(world, "failed");
       this.seen.set(world.id, { status: "unknown", address });
@@ -570,11 +758,11 @@ export class Worlds {
       this.setPhase(world, "ready");
       this.seen.set(world.id, { status: "asleep", address, backend });
       // If this fails the world is simply asleep, and can be started by hand.
-      let started = false;
+      let started: Started | undefined;
       try {
-        started = await this.start(world);
+        started = await this.start(world, "start", false);
       } finally {
-        if (!started) this.settling.delete(world.id);
+        if (started !== "started") this.settling.delete(world.id);
       }
       return;
     }
@@ -585,6 +773,11 @@ export class Worlds {
     // It may also have been started or stopped in Pelican.
     const status = this.liveStatus(world);
     if (["waking", "awake", "stopping"].includes(status)) this.markChanged(world);
+    // Started by hand in Pelican while its files are being copied.
+    if (world.moving && ["waking", "awake"].includes(this.seen.get(world.id)!.status)) {
+      this.markChanged(world);
+      this.copying.delete(world.id);
+    }
     if (status !== this.copying.get(world.id)) this.copying.delete(world.id);
   }
 

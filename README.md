@@ -12,6 +12,7 @@ not yet on a real NAS, or with a real Steam Machine. There is no warranty, so ke
   right person. Someone who tried to join without an invitation shows up on the page, and only a parent can let them in.
 - **Family members** add their own Minecraft account once and can then join every world.
 - **Limits** cap how many worlds each kid has and how much memory all awake worlds use together.
+- **Several hosts:** a sleeping world moves by itself when its own host is full or off. See [below](#several-hosts).
 - **Memory** follows what is installed: 2 GB for a plain world, 4 GB with a `.jar` in its `plugins` or `mods` folder. That is
   checked at every start and restart. A size set by hand in Pelican, for example for something big, is kept.
 - **Empty worlds** go to sleep after 15 minutes. `IDLE_MINUTES` changes that. If a world can't say how many people are
@@ -32,7 +33,7 @@ This runs the real app against a pretend Pelican. No Minecraft runs, and nothing
 **[INSTALL.md](INSTALL.md) sets up everything** on a NAS and a game host. To add doodcraft to a Pelican you already have:
 
 1. Install Pelican and Wings on a Linux host.
-2. In Pelican, import `nas/modpack-egg.yaml` and the [Paper egg](https://github.com/pelican-eggs/minecraft/tree/main/java/paper) and create
+2. In Pelican, import `nas/modpack-egg.yaml`, `nas/move-egg.yaml` and the [Paper egg](https://github.com/pelican-eggs/minecraft/tree/main/java/paper) and create
    allocations on the node for the ports in `PORT_RANGE`. Use the host's home network address, or give them an alias.
 3. Make a Pelican user to own the worlds, plus an application key and a client key. `.env.example` says what they need.
 4. Copy `.env.example` to `.env` and fill it in.
@@ -83,6 +84,17 @@ because some of the pack's other mods turn players away who don't have them.
 
 A modded world wakes in about 25 seconds, close to the 30 after which Minecraft gives up. On a slower machine players are
 told to try again in a few seconds. Its backups are about 400 MB, because they include the mods.
+
+## Several hosts
+
+With `GAME_HOSTS` set, new worlds are made on the host with the most free memory. Worlds run from the disk of the host they are on.
+When someone wakes a world and its host is full or off, doodcraft puts its latest backup into a server on another host, checks that
+it arrived whole, and only then switches over. If anything goes wrong the world stays where it was.
+
+- The old server stays in Pelican as "(old copy)" and is used again if the world comes back. If it starts by itself, for example after a
+  power cut, doodcraft stops it and backs up what it held.
+- What isn't in a backup is never left behind by itself. A parent has to choose that, and it can be brought back once that host is on again.
+- `nas/move-egg.yaml` does the copying. The address it fetches from works for one move only.
 
 ## Backups
 

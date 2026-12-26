@@ -50,7 +50,7 @@ fi
 
 echo "== Node, egg and keys"
 IP=$(vm hostname -I | awk '{print $1}')
-RESULT=$(tar --no-xattrs -cf - -C nas pelican.php modpack-egg.yaml |
+RESULT=$(tar --no-xattrs -cf - -C nas pelican.php modpack-egg.yaml move-egg.yaml |
   panel sh -c 'mkdir -p /tmp/setup && tar -xof - -C /tmp/setup && php /tmp/setup/pelican.php "$@"; rm -rf /tmp/setup' - \
   test "$IP" 0.0.0.0 "$FIRST_PORT" "$LAST_PORT" "$WINGS_PORT" new)
 get() { node -p 'JSON.parse(process.argv[1])[process.argv[2]] ?? ""' "$RESULT" "$1"; }

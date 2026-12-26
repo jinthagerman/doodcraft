@@ -19,7 +19,8 @@ Do this before anything else, as Synology's Linux is older than what this was te
 2. On GitHub choose **Code > Download ZIP**. In File Station, put it in `docker`, extract it, and rename the folder to
    `doodcraft`, so that `docker/doodcraft/compose.yaml` exists.
 3. In that folder, copy `nas.env.example` to `.env` and fill it in with a text editor.
-4. In Container Manager choose **Project > Create**. Name it `doodcraft`, pick the folder, use the existing `compose.yaml`,
+4. **Control Panel > Shared Folder**: create `doodcraft-backups`. The project needs it to start.
+5. In Container Manager choose **Project > Create**. Name it `doodcraft`, pick the folder, use the existing `compose.yaml`,
    and let it build.
 
 After a minute `doodcraft` and `doodcraft-panel` should be healthy, and `http://NAS_IP:8080` should show "Who's playing?".
@@ -31,9 +32,9 @@ If the containers don't run on your NAS, stop here. Everything can run on the ga
 ## 3. Folder for world backups
 
 1. **Control Panel > File Services > NFS**: turn NFS on, and allow NFSv4.
-2. **Control Panel > Shared Folder**: create `doodcraft-backups`.
-3. Edit it, and under **NFS Permissions** add a rule: the game host's address, Read/Write, and squash "Map all users to admin".
-4. The rule's window shows the mount path, usually `/volume1/doodcraft-backups`. If yours differs, change `NAS_BACKUP_FOLDER`
+2. **Control Panel > Shared Folder**: edit `doodcraft-backups`, and under **NFS Permissions** add a rule: the game host's address,
+   Read/Write, and squash "Map all users to admin".
+3. The rule's window shows the mount path, usually `/volume1/doodcraft-backups`. If yours differs, change `NAS_BACKUP_FOLDER`
    in `.env` and build the project again.
 
 ## 4. Game host
@@ -69,6 +70,21 @@ To join a Cobblemon world, install the pack named on its card in Prism.
   `*.JOIN_DOMAIN` to `GAME_HOST_IP` in your home DNS.
 
 Test from outside too, for example with a laptop on a phone's hotspot.
+
+## More game hosts
+
+A sleeping world moves by itself to another host when its own is full or off, and stays there until it has to move again. Its
+name, address and backups stay the same. This takes a minute or two, and whoever tries to join meanwhile is told so.
+
+1. Install Ubuntu Server 24.04 on the new machine and give it a fixed address.
+2. Add it to `MORE_GAME_HOSTS` in `.env`, for example `mini=192.168.1.21=8192`, and add its address to the NFS rule in step 3.
+3. Build the project again. Copy `to-game-host/doodcraft-mini` to the new machine and run `sudo bash install.sh` in it.
+
+- **Players still connect to the first game host**, which runs Velocity. While that one is off nobody can join, wherever the worlds are.
+- **If a host breaks off in the middle of a game,** its world is not moved by itself, because what was built since the last backup is
+  only there. A parent can turn the host back on, or press **Go on from the last backup**.
+- **Old copies** stay behind in Pelican, marked "(old copy)", with their backups. They take disk space, but are never started. To
+  delete a world for good, delete those too.
 
 ## Looking after it
 

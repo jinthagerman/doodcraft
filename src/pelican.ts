@@ -9,9 +9,15 @@ export interface Server {
   external_id: string | null;
   /** null once installed; otherwise installing, install_failed, suspended, ... */
   status: string | null;
+  /** The host it is on. */
+  node: number;
+  name: string;
+  user: number;
+  description: string | null;
   allocation: number | null;
   limits: { memory: number; swap: number; disk: number; io: number; cpu: number; threads: string | null };
   feature_limits: { databases: number; allocations: number; backups: number };
+  container: { startup_command: string; image: string; environment: Record<string, string | number | null> };
   relationships?: {
     allocations?: { data: { attributes: { id: number; ip: string; alias: string | null; port: number } }[] };
   };
@@ -23,6 +29,8 @@ export interface Backup {
   is_successful: boolean;
   is_locked: boolean;
   bytes: number;
+  /** Like sha1:… */
+  checksum: string | null;
   created_at: string;
   /** null while it is being made. */
   completed_at: string | null;
@@ -48,6 +56,15 @@ export interface Install {
   world?: { url: string; sha512: string };
 }
 
+/** What nas/move-egg.yaml puts into a server: everything from a backup of another one. */
+export interface Filling {
+  url: string;
+  checksum: string;
+  id: string;
+}
+/** Left in a server's folder once that has worked. */
+export const MOVED = ".doodcraft-moved";
+
 interface Item<T> {
   attributes: T;
 }
@@ -55,6 +72,7 @@ interface Item<T> {
 /** Leaves Java more than the egg's own 95% does. It needs memory beside Minecraft's, and would get killed. */
 const JAVA = "java -Xms128M -XX:MaxRAMPercentage=75.0 -Dterminal.jline=false -Dterminal.ansi=true";
 const MODPACK_EGG = "Doodcraft Modpack";
+const MOVE_EGG = "Doodcraft Moved World";
 
 export class Pelican {
   private config: Config;
@@ -103,7 +121,7 @@ export class Pelican {
     return this.eggs.get(name)!;
   }
 
-  async create(world: { externalId: string; name: string; memory: number; disk: number; cpu: number; install?: Install }): Promise<Server> {
+  async create(world: { externalId: string; name: string; memory: number; disk: number; cpu: number; install?: Install; host?: number }): Promise<Server> {
     const reply = await this.json<Item<Server>>("POST", "/api/application/servers", {
       external_id: world.externalId,
       name: world.name,
@@ -111,11 +129,83 @@ export class Pelican {
       ...(world.install ? await this.modded(world.install) : await this.plain()),
       limits: { memory: world.memory, swap: 0, disk: world.disk, io: 500, cpu: world.cpu },
       feature_limits: { databases: 0, allocations: 0, backups: 20 },
-      deploy: { tags: [], dedicated_ip: false, port_range: [this.config.portRange] },
+      ...(world.host === undefined
+        ? { deploy: { tags: [], dedicated_ip: false, port_range: [this.config.portRange] } }
+        : { allocation: { default: await this.freePort(world.host) } }),
       // The settings files have to be written before the first start.
       start_on_completion: false,
     });
     return reply.attributes;
+  }
+
+  private async freePort(host: number): Promise<number> {
+    const [from, to = from] = this.config.portRange.split("-").map(Number) as [number, number?];
+    for (let page = 1, pages = 1; page <= pages; page++) {
+      const { data, meta } = await this.json<{ data: Item<{ id: number; port: number; assigned: boolean }>[]; meta: { pagination: { total_pages: number } } }>(
+        "GET",
+        `/api/application/nodes/${host}/allocations?per_page=100&page=${page}`,
+      );
+      const free = data.find(({ attributes: a }) => !a.assigned && a.port >= from! && a.port <= to!);
+      if (free) return free.attributes.id;
+      pages = meta.pagination.total_pages;
+    }
+    throw new PelicanError(400, `host ${host} has no free port`);
+  }
+
+  private async filled(like: Server, { url, checksum, id }: Filling) {
+    const { startup_command, image, environment } = like.container;
+    return {
+      egg: await this.findEgg(MOVE_EGG),
+      // Its new egg doesn't have the variables of the old one. Wings fills in those about the server itself.
+      startup: startup_command.replace(/{{(\w+)}}/g, (whole, key: string) => (/^SERVER_(MEMORY|IP|PORT)$/.test(key) ? whole : String(environment[key] ?? ""))),
+      image,
+      environment: { MOVE_URL: url, MOVE_CHECKSUM: checksum, MOVE_ID: id },
+    };
+  }
+
+  async one(id: number): Promise<Server> {
+    return (await this.json<Item<Server>>("GET", `/api/application/servers/${id}`)).attributes;
+  }
+
+  /** Make a server on another host with the settings of this one and the files from a backup. */
+  async createLike(like: Server, externalId: string, host: number, memory: number, filling: Filling): Promise<Server> {
+    const { image, ...rest } = await this.filled(like, filling);
+    const { swap, disk, io, cpu } = like.limits;
+    const reply = await this.json<Item<Server>>("POST", "/api/application/servers", {
+      external_id: externalId, name: like.name, user: this.config.ownerId, ...rest, docker_image: image,
+      limits: { memory, swap, disk, io, cpu },
+      feature_limits: { databases: 0, allocations: 0, backups: 20 },
+      allocation: { default: await this.freePort(host) },
+      start_on_completion: false,
+    });
+    return reply.attributes;
+  }
+
+  /** Replace everything in a server with the files from a backup, and take over the settings of `like`. */
+  async refill(id: number, like: Server, memory: number, filling: Filling) {
+    const { allocation, feature_limits, limits } = await this.one(id);
+    const { swap, disk, io, cpu } = like.limits;
+    await this.request("PATCH", `/api/application/servers/${id}/build`, { allocation, feature_limits, limits: { ...limits, memory, swap, disk, io, cpu } });
+    await this.request("PATCH", `/api/application/servers/${id}/startup`, { ...(await this.filled(like, filling)), skip_scripts: false });
+    await this.request("POST", `/api/application/servers/${id}/reinstall`);
+  }
+
+  async rename(id: number, name: string) {
+    const { external_id, user, description } = await this.one(id);
+    await this.request("PATCH", `/api/application/servers/${id}/details`, { external_id, user, description, name });
+  }
+
+  /** When a file was last changed in Pelican or over SFTP, by a person or by doodcraft. 0 for never. */
+  async lastEdit(uuid: string): Promise<number> {
+    const times = await Promise.all(
+      ["server:file", "server:sftp"].map(async (event) => {
+        const path = `/api/client/servers/${uuid}/activity?sort=-timestamp&per_page=100&filter[event]=${event}`;
+        const { data } = await this.json<{ data: Item<{ event: string; timestamp: string }>[] }>("GET", path);
+        const edit = data.find((d) => !/\.(read|download|compress|denied)$/.test(d.attributes.event));
+        return edit ? Date.parse(edit.attributes.timestamp) : 0;
+      }),
+    );
+    return Math.max(...times);
   }
 
   private async plain() {
@@ -231,7 +321,16 @@ export class Pelican {
   /** A file of any size, straight from the game host. */
   async download(uuid: string, file: string): Promise<ReadableStream<Uint8Array>> {
     const path = `/api/client/servers/${uuid}/files/download?file=${encodeURIComponent(file)}`;
-    let { url } = (await this.json<Item<{ url: string }>>("GET", path)).attributes;
+    return this.fromWings((await this.json<Item<{ url: string }>>("GET", path)).attributes.url);
+  }
+
+  /** A backup, from the host that made it. */
+  async downloadBackup(uuid: string, backup: string): Promise<ReadableStream<Uint8Array>> {
+    const { attributes } = await this.json<Item<{ url: string }>>("GET", `/api/client/servers/${uuid}/backups/${backup}/download`);
+    return this.fromWings(attributes.url);
+  }
+
+  private async fromWings(url: string): Promise<ReadableStream<Uint8Array>> {
     if (this.config.wingsUrl) url = this.config.wingsUrl + url.replace(/^https?:\/\/[^/]+/, "");
     const response = await fetch(url, { redirect: "error" }).catch((e) => {
       throw new PelicanError(0, `download: no answer (${(e as Error).message})`);
@@ -242,7 +341,7 @@ export class Pelican {
 
   /** Worlds made in an older doodcraft, or by hand, may keep fewer. */
   async allowBackups(id: number, count: number) {
-    const { attributes } = await this.json<Item<Server>>("GET", `/api/application/servers/${id}`);
+    const attributes = await this.one(id);
     if (attributes.feature_limits.backups >= count) return;
     await this.request("PATCH", `/api/application/servers/${id}/build`, {
       allocation: attributes.allocation,
@@ -252,7 +351,7 @@ export class Pelican {
 
   /** Takes effect the next time it starts. */
   async setMemory(id: number, memory: number) {
-    const { attributes } = await this.json<Item<Server>>("GET", `/api/application/servers/${id}`);
+    const attributes = await this.one(id);
     await this.request("PATCH", `/api/application/servers/${id}/build`, {
       allocation: attributes.allocation,
       feature_limits: attributes.feature_limits,

@@ -1,5 +1,16 @@
 import { dirname, join } from "node:path";
 
+/** A computer that runs worlds. */
+export interface Host {
+  /** Pelican's number for it. */
+  id: number;
+  name: string;
+  /** Where doodcraft reaches Wings on it. */
+  url: string;
+  /** MB that awake worlds may use together. */
+  memory: number;
+}
+
 export interface Config {
   pelicanUrl: string;
   appKey: string;
@@ -29,6 +40,10 @@ export interface Config {
   /** Worlds on their way in or out are kept here for a while. */
   transferFolder: string;
   maxImportBytes: number;
+  /** Empty when Pelican has only one and picks it itself. */
+  hosts: Host[];
+  /** Where backup-files.ts gives out the backups all hosts share. Without it they are fetched from the host that made them. */
+  backupFilesUrl: string;
 }
 
 export const databasePath = (env = process.env) => env.DATABASE || "data/doodcraft.db";
@@ -56,7 +71,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     if (value && !/^https?:\/\/[^/\s]+$/.test(value)) throw new Error(`${key} must look like http://192.168.1.10:8080`);
     return value;
   };
+  const hosts = (env.GAME_HOSTS?.trim() || "").split(/\s+/).filter(Boolean).map((text): Host => {
+    const [, id, name, url, memory] = /^(\d+),([\w-]+),(https?:\/\/[^\s,]+?)\/*,([1-9]\d*)$/.exec(text) ?? [];
+    if (!id) throw new Error("GAME_HOSTS must look like 1,game-host,http://192.168.1.20:8081,8192 with a space before the next one.");
+    return { id: Number(id), name: name!, url: url!, memory: Number(memory) };
+  });
+  if (new Set(hosts.map((h) => h.id)).size < hosts.length) throw new Error("GAME_HOSTS has the same number twice.");
+  // Otherwise a world would have another address each time it moves.
+  if (hosts.length > 1 && !domain) throw new Error("More than one host in GAME_HOSTS needs JOIN_DOMAIN and the proxy.");
+  if (hosts.length > 1 && !address("DOODCRAFT_URL")) throw new Error("More than one host in GAME_HOSTS needs DOODCRAFT_URL.");
   return {
+    hosts,
+    backupFilesUrl: address("BACKUP_FILES_URL"),
     pelicanUrl: need("PELICAN_URL").replace(/\/+$/, ""),
     appKey: need("PELICAN_APP_KEY"),
     clientKey: need("PELICAN_CLIENT_KEY"),

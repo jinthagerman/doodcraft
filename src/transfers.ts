@@ -161,7 +161,7 @@ export class Transfers {
     }
     if (status === "building") return "building";
     if (status === "failed" || status === "missing") return "failed";
-    return status === "waking" || status === "unknown" ? "starting" : "asleep";
+    return ["waking", "unknown", "moving"].includes(status) ? "starting" : "asleep";
   }
 
   private view(row: Row) {
@@ -275,7 +275,7 @@ export class Transfers {
 
   /** Whether this person could now. */
   canExport(user: User, world: World) {
-    return (user.role === "parent" || user.id === world.owner_id) && world.phase === "ready" && this.worlds.status(world) === "asleep";
+    return (user.role === "parent" || user.id === world.owner_id) && world.phase === "ready" && this.worlds.status(world) === "asleep" && this.worlds.isHere(world);
   }
 
   async startExport(user: User, id: number) {

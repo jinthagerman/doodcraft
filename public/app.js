@@ -3,12 +3,13 @@ const notice = document.getElementById("notice");
 const STATUS = {
   building: "Being built", asleep: "Asleep", waking: "Waking up", awake: "Awake",
   stopping: "Going to sleep", failed: "Didn't work", missing: "Gone", unknown: "Not sure",
-  restoring: "Going back", broken: "Needs a parent",
+  restoring: "Going back", broken: "Needs a parent", moving: "Moving",
 };
 const HINT = {
   building: "This takes a minute or two. It wakes up by itself when it's done.",
   failed: "Something went wrong while building it. Ask a parent to look in Pelican.",
   missing: "Its server was deleted in Pelican.",
+  moving: "It's moving to another computer, because its own is full or off. It wakes up there in a minute or two.",
   restoring: "It is being put back to an older backup.",
   broken: "Going back to a backup didn't work. A parent can try again or pick another one under Backups.",
 };
@@ -189,16 +190,24 @@ function worldCard(world, reload) {
     });
   const buttons = world.actions.map((a) => act(ACTION[a], "POST", `worlds/${world.id}/${a}`, a === "start"));
   if (world.backup) buttons.push(el("button", { textContent: "Backups", onclick: (e) => press(e.currentTarget, () => showBackups(world)) }));
+  if (world.canRescue) {
+    buttons.push(sureButton("Go on from the last backup", "Really leave the rest behind?", async () => {
+      await api("POST", `worlds/${world.id}/rescue`);
+      await reload();
+    }));
+  }
   if (world.canRemove) buttons.push(act("Take off the list", "DELETE", `worlds/${world.id}`));
   return el("section", { className: "card", tabIndex: -1 },
     el("div", { className: "row between" },
       el("h3", { textContent: world.name }),
       el("span", { className: `status ${world.status}`, textContent: STATUS[world.status] })),
-    el("p", { className: "soft", textContent: `${world.template} · made by ${world.owner}` }),
+    el("p", { className: "soft", textContent: `${world.template} · made by ${world.owner}${world.host ? ` · on ${world.host}` : ""}` }),
     world.needs ? needs(world.needs) : null,
     world.backup ? el("p", { className: "soft", textContent: world.backup.at ? `Last backup: ${when(world.backup.at)}` : "Not backed up yet" }) : null,
     world.backup?.failed ? el("p", { className: "failed", textContent: "The last try at a backup didn't work. Look in Pelican if this stays." }) : null,
     HINT[world.status] ? el("p", { textContent: HINT[world.status] }) : null,
+    world.note ? el("p", { className: "failed", textContent: world.note }) : null,
+    world.canRescue ? el("p", { className: "soft", textContent: "Turn that computer back on, or go on from the last backup on another one. The rest is kept, and shows up under Backups once it is back on." }) : null,
     world.address && world.status === "awake"
       ? el("p", {}, "Join in Minecraft: ", el("code", { textContent: world.address })) : null,
     buttons.length ? el("div", { className: "row", style: "margin-top: 12px" }, ...buttons) : null,
@@ -241,7 +250,7 @@ async function showBackups({ id }) {
       go.hidden = !ready;
       return el("section", { className: "card row between" },
         el("div", {}, el("h3", { textContent: when(b.at) }),
-          el("p", { className: "soft", textContent: `${b.before ? "Made before going back · " : ""}${Math.ceil(b.bytes / 1e6)} MB` })),
+          el("p", { className: "soft", textContent: `${b.before ? "Made before going back · " : ""}${b.left ? "Left on the other computer when it went off · " : ""}${Math.ceil(b.bytes / 1e6)} MB` })),
         go);
     }),
     ...(backups.length ? [] : [el("p", { className: "soft", textContent: "None yet. The first one is made when the world goes to sleep." })]),

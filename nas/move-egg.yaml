@@ -1,0 +1,98 @@
+# Teaches Pelican to fill a server with the backup of another one, so worlds can move between hosts. Imported by pelican.php
+# each time it runs. Doodcraft sets the start command and Java version to those the world had.
+meta:
+  version: PLCN_v3
+name: Doodcraft Moved World
+author: doodcraft@example.com
+uuid: 2b0c1c0a-54b5-4c56-9e0e-8f6a1d7f3c10
+description: 'A Minecraft server that came from another host.'
+tags:
+  - minecraft
+features:
+  - pid_limit
+docker_images:
+  'Java 25': 'ghcr.io/pelican-eggs/yolks:java_25'
+  'Java 21': 'ghcr.io/pelican-eggs/yolks:java_21'
+  'Java 17': 'ghcr.io/pelican-eggs/yolks:java_17'
+file_denylist: {  }
+startup_commands:
+  Default: 'java -Xms128M -XX:MaxRAMPercentage=75.0 -Dterminal.jline=false -Dterminal.ansi=true -jar server.jar'
+config:
+  files:
+    server.properties:
+      parser: properties
+      find:
+        server-ip: ''
+        server-port: '{{server.allocations.default.port}}'
+        query.port: '{{server.allocations.default.port}}'
+  startup:
+    done: ')! For help, type '
+  logs: {  }
+  stop: stop
+scripts:
+  installation:
+    container: 'ghcr.io/pelican-eggs/installers:java_21'
+    entrypoint: bash
+    script: |-
+      #!/bin/bash
+      # Replaces everything in /mnt/server with the backup at MOVE_URL, but only once all of it is here and whole.
+      # Doodcraft gives each address out for one move only, so running this again later changes nothing.
+      set -euo pipefail
+      cd /mnt/server
+      work=.doodcraft-moving
+      rm -rf "$work"
+      mkdir "$work"
+      trap 'rm -rf "/mnt/server/$work"' EXIT
+      fail() { echo "PROBLEM: $*"; exit 1; }
+
+      echo "Fetching the world"
+      curl -fsS --proto =http,https --retry 3 -A doodcraft/0.1 -o "$work/backup" "$MOVE_URL" || fail "could not fetch the backup"
+      kind=${MOVE_CHECKSUM%%:*}
+      case "$kind" in sha1|sha256|sha512) ;; *) fail "the backup has an unknown kind of checksum" ;; esac
+      echo "${MOVE_CHECKSUM#*:}  $work/backup" | "${kind}sum" --check --status || fail "the backup did not arrive in one piece"
+      mkdir "$work/new"
+      tar -xzf "$work/backup" -C "$work/new" --no-same-owner || fail "the backup could not be unpacked"
+      rm "$work/backup"
+      # Pelican's own notes about the server it came from.
+      rm -f "$work/new/.pelicanconfig" "$work/new/.doodcraft-moved"
+
+      echo "Putting it in place"
+      find . -mindepth 1 -maxdepth 1 ! -name "$work" -exec rm -rf {} +
+      find "$work/new" -mindepth 1 -maxdepth 1 -exec mv -t . {} +
+      # The last thing to be made. Pelican calls it installed however this ends, and doodcraft looks for this instead.
+      echo "$MOVE_ID" > .doodcraft-moved
+      echo "Done"
+variables:
+  -
+    sort: 1
+    name: 'Backup address'
+    description: 'Where to fetch the backup. Works for one move only.'
+    env_variable: MOVE_URL
+    default_value: ''
+    user_viewable: false
+    user_editable: false
+    rules:
+      - required
+      - url
+  -
+    sort: 2
+    name: 'Backup checksum'
+    description: 'What the backup has to be, like sha1:...'
+    env_variable: MOVE_CHECKSUM
+    default_value: ''
+    user_viewable: false
+    user_editable: false
+    rules:
+      - required
+      - string
+  -
+    sort: 3
+    name: 'Move'
+    description: 'How doodcraft recognizes that this move worked.'
+    env_variable: MOVE_ID
+    default_value: ''
+    user_viewable: false
+    user_editable: false
+    rules:
+      - required
+      - string

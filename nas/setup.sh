@@ -11,6 +11,17 @@ is_ip "${GAME_HOST_IP:-}" || fail "set GAME_HOST_IP in .env to the game host's a
 [ "$NAS_IP" != "$GAME_HOST_IP" ] || fail "NAS_IP and GAME_HOST_IP are the same"
 [ -n "${JOIN_DOMAIN:-}" ] || fail "set JOIN_DOMAIN in .env, like mc.example.com"
 [ "${ACCEPT_MINECRAFT_EULA:-}" = true ] || fail "read https://aka.ms/MinecraftEULA, then set ACCEPT_MINECRAFT_EULA=true in .env"
+is_mb() { echo "$1" | grep -qE '^[1-9][0-9]*$'; }
+is_mb "${MAX_AWAKE_MEMORY_MB:-}" || fail "set MAX_AWAKE_MEMORY_MB in .env to a number, like 4096"
+seen=" $NAS_IP $GAME_HOST_IP game-host "
+for host in ${MORE_GAME_HOSTS:-}; do
+  name=${host%%=*} rest=${host#*=}
+  ip=${rest%%=*} memory=${rest#*=}
+  echo "$name" | grep -qE '^[a-z0-9-]+$' && is_ip "$ip" && is_mb "$memory" ||
+    fail "MORE_GAME_HOSTS in .env must look like mini=192.168.1.21=8192, with a space before the next one"
+  case "$seen" in *" $name "*|*" $ip "*) fail "MORE_GAME_HOSTS in .env has a name or address that is used already: $host" ;; esac
+  seen="$seen$name $ip "
+done
 
 echo "== Pelican"
 if ! [ -s /pelican-data/.env ]; then
@@ -57,21 +68,41 @@ setting PELICAN_OWNER_ID "$(get owner)"
 mkdir -p /doodcraft-data
 chown -R 1000:1000 /doodcraft-data /config/doodcraft.env
 chmod 700 /doodcraft-data
-chmod 600 /config/doodcraft.env
 
-echo "== Folder for the game host"
-rm -rf /to-game-host/doodcraft
-mkdir -p /to-game-host/doodcraft
-cp -R /game-host/. /to-game-host/doodcraft/
-cp -R /proxy /to-game-host/doodcraft/proxy
-panel artisan p:node:configuration "$node" > /to-game-host/doodcraft/wings.yml
-grep -q '^token: .' /to-game-host/doodcraft/wings.yml || fail "Pelican gave no settings for Wings"
-{
-  echo "NAS_IP=$NAS_IP"
-  echo "GAME_HOST_IP=$GAME_HOST_IP"
-  echo "NAS_BACKUP_FOLDER=${NAS_BACKUP_FOLDER:-}"
-  echo "JOIN_DOMAIN=$JOIN_DOMAIN"
-  echo "PROXY_TOKEN=$(saved PROXY_TOKEN)"
-  echo "VELOCITY_SECRET=$(saved VELOCITY_SECRET)"
-} > /to-game-host/doodcraft/settings
-echo "Done. Copy to-game-host/doodcraft to the game host and run install.sh there."
+echo "== Folders for the game hosts"
+rm -rf /to-game-host/doodcraft /to-game-host/doodcraft-*
+folder() { # everything one host needs: folder name, Pelican's number, address, whether players connect to it
+  to=/to-game-host/$1
+  mkdir -p "$to"
+  cp -R /game-host/. "$to/"
+  panel artisan p:node:configuration "$2" > "$to/wings.yml"
+  grep -q '^token: .' "$to/wings.yml" || fail "Pelican gave no settings for Wings"
+  {
+    echo "NAS_IP=$NAS_IP"
+    echo "GAME_HOST_IP=$3"
+    echo "NAS_BACKUP_FOLDER=${NAS_BACKUP_FOLDER:-}"
+    echo "PROXY=$4"
+  } > "$to/settings"
+  [ "$4" = yes ] || return 0
+  cp -R /proxy "$to/proxy"
+  {
+    echo "JOIN_DOMAIN=$JOIN_DOMAIN"
+    echo "PROXY_TOKEN=$(saved PROXY_TOKEN)"
+    echo "VELOCITY_SECRET=$(saved VELOCITY_SECRET)"
+  } >> "$to/settings"
+}
+folder doodcraft "$node" "$GAME_HOST_IP" yes
+hosts="$node,game-host,http://$GAME_HOST_IP:8081,$MAX_AWAKE_MEMORY_MB"
+for host in ${MORE_GAME_HOSTS:-}; do
+  name=${host%%=*} rest=${host#*=}
+  ip=${rest%%=*} memory=${rest#*=}
+  result=$(panel /setup/pelican.php "$name" "$ip" "$ip" 25570 25599 8081 keep)
+  node=$(get node)
+  [ -n "$node" ] || fail "Pelican did not answer as expected"
+  folder "doodcraft-$name" "$node" "$ip" no
+  hosts="$hosts $node,$name,http://$ip:8081,$memory"
+done
+setting GAME_HOSTS "$hosts"
+chown 1000:1000 /config/doodcraft.env
+chmod 600 /config/doodcraft.env
+echo "Done. Copy each folder in to-game-host to its game host and run install.sh there."

@@ -22,6 +22,10 @@ services:
       JOIN_DOMAIN: ${JOIN_DOMAIN}
       NAS_BACKUP_FOLDER: ${NAS_BACKUP_FOLDER:-}
       ACCEPT_MINECRAFT_EULA: ${ACCEPT_MINECRAFT_EULA:-false}
+      MAX_AWAKE_MEMORY_MB: ${MAX_AWAKE_MEMORY_MB:-4096}
+      MORE_GAME_HOSTS: ${MORE_GAME_HOSTS:-}
+      # Pelican allows two backups in ten minutes otherwise, and worlds are backed up before they move.
+      BACKUP_THROTTLE_PERIOD: 0
     healthcheck: { disable: true }
     volumes:
       - ./nas:/setup:ro
@@ -54,6 +58,7 @@ services:
       PELICAN_URL: http://panel
       # The game host fetches worlds from here that are moved over from Prism Deck.
       DOODCRAFT_URL: http://${NAS_IP}:8080
+      BACKUP_FILES_URL: http://backup-files:8070
       MAX_IMPORT_MB: ${MAX_IMPORT_MB:-8192}
       JOIN_DOMAIN: ${JOIN_DOMAIN}
       ACCEPT_MINECRAFT_EULA: ${ACCEPT_MINECRAFT_EULA:-false}
@@ -65,6 +70,20 @@ services:
     volumes:
       - ./data/doodcraft:/data
       - ./data/config:/config:ro
+
+  # Lets worlds move away from a game host that is off. Only root may read the backups, so this is apart from doodcraft, sees
+  # nothing else, and has no port of its own on the NAS.
+  backup-files:
+    image: doodcraft
+    container_name: doodcraft-backup-files
+    restart: unless-stopped
+    init: true
+    depends_on: { doodcraft: { condition: service_started } }
+    user: root
+    command: [node, --disable-warning=ExperimentalWarning, src/backup-files.ts]
+    healthcheck: { disable: true }
+    volumes:
+      - ${NAS_BACKUP_FOLDER:-./data/no-backups}:/backups:ro
 
   # Copies both databases into database-copies/ every night. Worlds are backed up separately.
   database-copies:

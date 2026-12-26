@@ -76,7 +76,7 @@ A token stands for one person, so keep one per Steam account. Store it readable 
 ```
 
 - `status`: `building`, `asleep`, `waking`, `awake`, `stopping`, `failed`, `missing` (deleted in Pelican), `unknown`,
-  `restoring`, `broken`. Treat a new one as `unknown`.
+  `restoring`, `broken`, `moving` (to another game host; it wakes there by itself in a minute or two). Treat a new one as `unknown`.
 - `actions`: exactly the buttons to show, out of `start`, `stop`, `restart`.
 - `loader`: `fabric`, `neoforge`, or `null` for a plain world, also one moved from an instance without a loader. A plain world
   can be joined from any instance with the same `minecraft` version. `minecraft` is `null` while doodcraft doesn't know it yet.
@@ -343,6 +343,12 @@ while awake, that needs fixing, as nobody without an instance could join it from
 
 Doodcraft: fixed, the demo's plain worlds say `26.4.1` now. A real one says it as soon as it has started once, and also while it is
 asleep after that. It is `null` only while a new world is building, or when the game host can't be reached.
+
+### From doodcraft: worlds can move between game hosts (no answer needed)
+
+26 Dec. There is one new `status`, `moving`: `POST …/start` can answer with it instead of `waking`, when the world's own host is full or off.
+It becomes `waking` and `awake` by itself, or `asleep` again if it didn't work. `actions` is empty meanwhile, and joining is refused with a
+sentence to try again in a minute. `address` stays the same. An import shows it as `starting`.
 
 ### From doodcraft: changes since your tests (no answer needed)
 

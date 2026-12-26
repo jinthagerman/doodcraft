@@ -14,6 +14,8 @@ import { Auth } from "../src/auth.ts";
 import { thin } from "../src/backups.ts";
 import { loadConfig } from "../src/config.ts";
 import { copyDatabases } from "../src/copy-databases.ts";
+import { makeBackupFiles } from "../src/backup-files.ts";
+import { Hosts } from "../src/hosts.ts";
 import { openDb } from "../src/db.ts";
 import { type FakeOptions, startFakePelican } from "../src/fake-pelican.ts";
 import { acceptVelocity, escapeProperty, mergeProperties } from "../src/templates.ts";
@@ -442,7 +444,7 @@ test("an empty world goes to sleep after a while, but never under someone", asyn
   let players: number | Error = 0;
   let asked = 0;
   let onAsk = () => {};
-  const worlds = new Worlds(db, new Pelican(config), config, () => now, async (host, port) => {
+  const worlds = new Worlds(db, new Pelican(config), new Hosts(config), config, () => now, async (host, port) => {
     assert.deepEqual([host, port], ["127.0.0.1", 25570]);
     asked++;
     onAsk();
@@ -710,7 +712,7 @@ test("a restore that was going on when doodcraft stopped is followed to its end"
   server.status = "restoring_backup";
   await app.backups.run();
   await until(alex, "Base", "restoring");
-  server.activity.unshift({ id: "a", event: "server:backup.restore-failed" });
+  server.activity.unshift({ id: "a", event: "server:backup.restore-failed", timestamp: new Date().toISOString() });
   server.status = null;
   await until(alex, "Base", "broken");
 });
@@ -786,7 +788,7 @@ test("old backups are thinned out, but never someone's own", () => {
   const start = new Date(2026, 5, 15, 20).getTime(); // a Monday
   const make = (hoursAgo: number, more: Partial<Backup> = {}): Backup => {
     const at = new Date(start - hoursAgo * 3600_000).toISOString();
-    return { uuid: `${hoursAgo}`, name: "Doodcraft: automatic", is_successful: true, is_locked: false, bytes: 1, created_at: at, completed_at: at, ...more };
+    return { uuid: `${hoursAgo}`, name: "Doodcraft: automatic", is_successful: true, is_locked: false, bytes: 1, checksum: null, created_at: at, completed_at: at, ...more };
   };
   const many = Array.from({ length: 24 * 60 / 2 }, (_, i) => make(i * 2));
   const gone = new Set(thin(many));
@@ -1130,4 +1132,252 @@ r = c.getresponse(); print(r.status, r.read().decode())
   }
   assert.equal((await call("GET", `/imports/${id}`)).data.state, "upload");
   assert.equal((await call("PUT", `/imports/${id}/world`, bundle("old"))).status, 200, "and then it still works");
+});
+
+/** Two hosts with room for one plain world each, and one sleeping, backed up world named Base on "big". */
+async function twoHosts(timing: Partial<FakeOptions> = {}) {
+  const all = await setup({ JOIN_DOMAIN: "mc.test", PROXY_TOKEN: "t", VELOCITY_SECRET: "s", DOODCRAFT_URL: "http://later:1" }, { nodes: 2, ...timing });
+  const { app, as, until, fake, config, db } = all;
+  config.hosts.push({ id: 1, name: "big", url: `${fake.url}/wings/1`, memory: 3000 }, { id: 2, name: "mini", url: `${fake.url}/wings/2`, memory: 2500 });
+  app.hosts.freshMs = 0;
+  app.moves.surelyOffMs = 0;
+  const [alex, steve, parent] = [await as("Alex", "1111"), await as("Steve", "2222"), await as("Parent", "9999")];
+  const { id } = (await alex("POST", "worlds", { name: "Base", template: "survival" })).data;
+  await until(alex, "Base", "awake");
+  const first = [...fake.servers.values()][0]!;
+  first.files.set("world/castle", "built");
+  const sleep = async (name: string) => {
+    const world = (await parent("GET", "worlds")).data.worlds.find((w: any) => w.name === name);
+    assert.equal((await parent("POST", `worlds/${world.id}/stop`)).status, 200);
+    await until(parent, name, "asleep");
+  };
+  await sleep("Base");
+  await app.backups.run();
+  const show = async (call = parent) => (await call("GET", "worlds")).data.worlds.find((w: any) => w.name === "Base");
+  /** The server that is Base now. */
+  const current = () => fake.servers.get((db.prepare("SELECT pelican_id FROM worlds WHERE id = ?").get(id) as any).pelican_id)!;
+  return { ...all, alex, steve, parent, id, first, sleep, show, current };
+}
+
+test("a world wakes on another host when its own is full, as it was, and can come back", async () => {
+  const { fake, app, alex, steve, parent, id, until, first, sleep, show, current } = await twoHosts();
+  assert.equal(first.node, 1, "made where there is most room");
+  assert.equal((await show()).host, "big");
+  assert.equal((await show(alex)).host, undefined);
+  await steve("POST", "worlds", { name: "Other", template: "survival" });
+  await until(steve, "Other", "awake");
+  const other = [...fake.servers.values()][1]!;
+  assert.equal(other.node, 1, "an asleep world takes no room");
+
+  // Put in by a parent while it slept, so it is in no backup yet.
+  first.files.set("world/datapacks/New.zip", "");
+  first.activity.unshift({ id: "x", event: "server:file.uploaded", timestamp: new Date(Date.now() + 1000).toISOString() });
+  first.activity.unshift({ id: "y", event: "server:file.read", timestamp: new Date(Date.now() + 2000).toISOString() });
+  first.limits.memory = 2100; // chosen by hand, so it is kept
+  const settled = () => (app.worlds as any).settling.clear(); // half a minute later
+  settled();
+  const before = (await show()).address;
+  const answer = await alex("POST", `worlds/${id}/start`);
+  assert.equal(answer.data.status, "moving", answer.data.error);
+  assert.deepEqual(answer.data.actions, []);
+  assert.equal((await alex("POST", `worlds/${id}/start`)).status, 409, "once is enough");
+  const seen = new Set<string>();
+  while (!seen.has("awake")) {
+    await app.worlds.refresh();
+    seen.add((await show()).status);
+  }
+  assert.deepEqual([...seen], ["moving", "waking", "awake"], "it never looks as if it had failed");
+  const world = await show();
+  assert.equal(world.host, "mini");
+  assert.equal(world.address, before);
+  const second = current();
+  assert.equal(second.node, 2);
+  assert.equal(second.files.get("world/castle"), "built");
+  assert.ok(second.files.has("world/datapacks/New.zip"));
+  assert.equal(second.limits.memory, 2100);
+  assert.equal(first.state, "offline");
+  assert.deepEqual([first.name, second.name], ["Base (old copy)", "Base"]);
+
+  // Back again, into the server it had there.
+  second.files.set("world/tower", "built");
+  await sleep("Base");
+  await sleep("Other");
+  await parent("POST", `worlds/${(await parent("GET", "worlds")).data.worlds.find((w: any) => w.name === "Other").id}/start`);
+  await until(parent, "Other", "awake");
+  other.limits.memory = 100;
+  second.limits.memory = 2900; // too big for mini now
+  settled();
+  const back = await alex("POST", `worlds/${id}/start`);
+  assert.equal(back.data.status, "moving", back.data.error);
+  assert.equal((await until(parent, "Base", "awake")).host, "big");
+  assert.equal(current(), first);
+  assert.equal(first.files.get("world/tower"), "built");
+  assert.equal(fake.servers.size, 3);
+});
+
+test("with every host full, nothing moves", async () => {
+  const { fake, alex, steve, id, until, show } = await twoHosts();
+  await steve("POST", "worlds", { name: "One", template: "survival" });
+  await until(steve, "One", "awake");
+  await steve("POST", "worlds", { name: "Two", template: "survival" });
+  await until(steve, "Two", "awake");
+  assert.deepEqual([...fake.servers.values()].map((s) => s.node), [1, 1, 2]);
+  const answer = await alex("POST", `worlds/${id}/start`);
+  assert.equal(answer.status, 409);
+  assert.match(answer.data.error, /Too many worlds are awake/);
+  assert.equal((await show()).status, "asleep");
+});
+
+test("a sleeping world wakes elsewhere when its host is off, also for someone who joins", async () => {
+  const { fake, app, config, alex, until, show } = await twoHosts();
+  await alex("POST", "friends", { name: "Pal", uuid: "11111111-1111-4111-8111-111111111111", worlds: "all" });
+  await app.worlds.refresh();
+  fake.off.add(1);
+  await app.worlds.refreshAnew();
+  assert.equal((await show()).status, "asleep");
+  const knock = () => app.worlds.join("base.mc.test", "11111111-1111-4111-8111-111111111111", "Pal");
+  await assert.rejects(knock, /Base is moving to another computer. Try again in a minute/);
+  await assert.rejects(knock, /is moving/);
+  // The host that made the backup is off and there is no shared folder, so it can't be had.
+  const world = await until(alex, "Base", "asleep");
+  assert.match(world.note, /couldn't move to another computer/);
+
+  // With the folder it can.
+  const folder = temporary();
+  const { uuid, backups } = [...fake.servers.values()][0]!;
+  mkdirSync(join(folder, uuid));
+  writeFileSync(join(folder, uuid, `${backups[0]!.uuid}.tar.gz`), JSON.stringify([...backups[0]!.files]));
+  writeFileSync(join(folder, "secret"), "");
+  const files = makeBackupFiles(folder);
+  await new Promise<void>((r) => files.listen(0, "127.0.0.1", r));
+  cleanup.push(() => files.close());
+  const url = `http://127.0.0.1:${(files.address() as any).port}`;
+  for (const path of ["/secret", "/", `/${uuid}/../secret`, `/${uuid}/%2e%2e/secret`, `/${uuid}`]) assert.equal((await fetch(url + path)).status, 404);
+  config.backupFilesUrl = url;
+  await assert.rejects(knock, /is moving/);
+  const there = await until(alex, "Base", "awake");
+  assert.equal(there.note, null);
+  assert.equal((await knock()).port, 25570);
+});
+
+test("what was built after the last backup is only left behind if a parent says so, and is kept", async () => {
+  const { fake, app, config, alex, parent, id, until, first, show, current, sleep } = await twoHosts();
+  const folder = temporary();
+  await alex("POST", `worlds/${id}/start`);
+  await until(alex, "Base", "awake");
+  first.files.set("world/moat", "dug");
+  fake.off.add(1);
+  await app.worlds.refresh();
+  assert.deepEqual([(await show(alex)).status, (await show(alex)).canRescue], ["unknown", undefined]);
+  assert.match((await show(alex)).note, /is off. Ask a parent/);
+  assert.equal((await show()).canRescue, true);
+  assert.equal((await alex("POST", `worlds/${id}/rescue`)).status, 403);
+  app.moves.surelyOffMs = 60_000;
+  assert.match((await parent("POST", `worlds/${id}/rescue`)).data.error, /may be restarting/);
+  app.moves.surelyOffMs = 0;
+  mkdirSync(join(folder, first.uuid));
+  writeFileSync(join(folder, first.uuid, `${first.backups[0]!.uuid}.tar.gz`), JSON.stringify([...first.backups[0]!.files]));
+  const files = makeBackupFiles(folder);
+  await new Promise<void>((r) => files.listen(0, "127.0.0.1", r));
+  cleanup.push(() => files.close());
+  config.backupFilesUrl = `http://127.0.0.1:${(files.address() as any).port}`;
+  assert.equal((await parent("POST", `worlds/${id}/rescue`)).data.status, "moving");
+  await until(parent, "Base", "awake");
+  assert.equal(current().files.get("world/moat"), undefined);
+  assert.equal(current().files.get("world/castle"), "built");
+
+  // The host is back and has started what ran before.
+  fake.off.delete(1);
+  assert.equal(first.state, "running");
+  await app.worlds.refresh();
+  await app.moves.tick();
+  assert.equal(first.state, "stopping");
+  while (first.state !== "offline") await new Promise((r) => setTimeout(r, 5));
+  await app.moves.tick();
+  const list = (await parent("GET", `worlds/${id}/backups`)).data;
+  const left = list.filter((b: any) => b.left);
+  assert.equal(left.length, 1);
+  await app.moves.tick();
+  assert.equal(first.backups.length, 2, "kept once");
+
+  // A parent wants that one after all. It stays on the host it is on.
+  assert.equal((await parent("POST", `worlds/${id}/backups/${left[0].id}`)).status, 409, "not while it is awake");
+  await sleep("Base");
+  const second = current();
+  second.files.set("world/bridge", "built");
+  await app.backups.run();
+  assert.equal((await parent("POST", `worlds/${id}/backups/${left[0].id}`)).status, 200);
+  assert.equal((await show()).status, "restoring");
+  await until(parent, "Base", "asleep");
+  assert.equal(current(), second);
+  assert.equal(second.files.get("world/moat"), "dug");
+  assert.equal(second.files.get("world/bridge"), undefined);
+});
+
+test("a move that fails leaves the world where it was, and one that is cut off goes on", async () => {
+  const { fake, db, config, alex, parent, steve, id, until, first, current } = await twoHosts();
+  await steve("POST", "worlds", { name: "Other", template: "survival" });
+  await until(steve, "Other", "awake");
+  fake.spoil = "install";
+  assert.equal((await alex("POST", `worlds/${id}/start`)).data.status, "moving");
+  const world = await until(parent, "Base", "asleep");
+  assert.match(world.note, /couldn't move/);
+  assert.equal(world.host, "big");
+  assert.equal(current(), first);
+  assert.equal(world.canRemove, false);
+
+  // Doodcraft stops in the middle of the next try.
+  fake.spoil = undefined;
+  assert.equal((await alex("POST", `worlds/${id}/start`)).data.status, "moving");
+  const row = (db.prepare("SELECT moving FROM world_backups WHERE world_id = ?").get(id) as any).moving;
+  await until(parent, "Base", "awake");
+  assert.equal(fake.servers.size, 3, "the half-made server is used again");
+  const second = current();
+  second.state = "offline";
+  db.prepare("DELETE FROM world_copies").run();
+  db.prepare("UPDATE worlds SET pelican_id = ?, pelican_uuid = ? WHERE id = ?").run(first.id, first.uuid, id);
+  db.prepare("INSERT INTO world_copies (pelican_id, pelican_uuid, world_id) VALUES (?, ?, ?)").run(second.id, second.uuid, id);
+  db.prepare("UPDATE world_backups SET moving = ? WHERE world_id = ?").run(row, id);
+  const again = await startApp(db, config, 0, "127.0.0.1", new Players(fakeMojang), 5, 1, new Mods(fakeModrinth));
+  cleanup.push(again.close);
+  config.ownUrl = `http://127.0.0.1:${again.port}`;
+  await until(parent, "Base", "awake");
+  assert.equal(current(), second);
+  assert.equal(fake.servers.size, 3);
+});
+
+test("the backup of a move is given out only while it moves", async () => {
+  const { app, alex, steve, id, db, until } = await twoHosts({ installMs: 60 });
+  await steve("POST", "worlds", { name: "Other", template: "survival" });
+  await until(steve, "Other", "awake");
+  await alex("POST", `worlds/${id}/start`);
+  const move = () => JSON.parse((db.prepare("SELECT moving FROM world_backups WHERE world_id = ?").get(id) as any).moving);
+  while (!move().checksum) await new Promise((r) => setTimeout(r, 2));
+  const { secret } = move();
+  const get = (s: string) => fetch(`http://127.0.0.1:${app.port}/api/transfers/${s}/backup`).then(async (r) => [r.status, await r.text()] as const);
+  assert.equal((await get("0".repeat(64)))[0], 404);
+  const [status, text] = await get(secret);
+  assert.equal(status, 200);
+  assert.match(text, /castle/);
+  assert.doesNotMatch(JSON.stringify((await alex("GET", "worlds")).data), new RegExp(secret));
+  await until(alex, "Base", "awake");
+  assert.equal((await get(secret))[0], 404);
+});
+
+test("game hosts are only taken as they should be, and older databases still work", () => {
+  const env = { PELICAN_URL: "http://p", PELICAN_APP_KEY: "a", PELICAN_CLIENT_KEY: "c", PELICAN_OWNER_ID: "1", ACCEPT_MINECRAFT_EULA: "true" };
+  const proxy = { JOIN_DOMAIN: "mc.test", PROXY_TOKEN: "t", VELOCITY_SECRET: "s" };
+  const [one, two] = ["1,big,http://10.0.0.2:8081,4096", "2,mini,http://10.0.0.3:8081/,8192"];
+  assert.deepEqual(loadConfig(env).hosts, []);
+  assert.equal(loadConfig({ ...env, GAME_HOSTS: one }).hosts[0]!.memory, 4096);
+  assert.deepEqual(loadConfig({ ...env, ...proxy, DOODCRAFT_URL: "http://d", GAME_HOSTS: `${one} ${two}` }).hosts[1], { id: 2, name: "mini", url: "http://10.0.0.3:8081", memory: 8192 });
+  assert.throws(() => loadConfig({ ...env, GAME_HOSTS: "big,1" }), /GAME_HOSTS must look like/);
+  assert.throws(() => loadConfig({ ...env, GAME_HOSTS: `${one} ${one}` }), /same number twice/);
+  assert.throws(() => loadConfig({ ...env, GAME_HOSTS: `${one} ${two}` }), /JOIN_DOMAIN/);
+  assert.throws(() => loadConfig({ ...env, ...proxy, GAME_HOSTS: `${one} ${two}` }), /DOODCRAFT_URL/);
+
+  const file = join(temporary(), "old.db");
+  openDb(file).exec("ALTER TABLE world_backups DROP COLUMN newest; ALTER TABLE world_backups DROP COLUMN moving; DROP TABLE world_copies");
+  const columns = openDb(file).prepare("SELECT name FROM pragma_table_info('world_backups')").all().map((c: any) => c.name);
+  assert.ok(columns.includes("newest") && columns.includes("moving"));
 });

@@ -33,6 +33,40 @@ export interface World {
   restoring: string | null;
   /** Going back went wrong, so its files may be incomplete. */
   broken: number;
+  /** The backup its files came from or last went into, as "<server>/<backup>", both Pelican's uuids. */
+  newest: string | null;
+  /** On its way to another server (see Move), as JSON. */
+  moving: string | null;
+}
+
+/** A world being put into another server, or into its own from a backup another server made. */
+export interface Move {
+  /** Also what the installer leaves behind when it worked. */
+  id: string;
+  /** In the address the game host fetches the backup from. */
+  secret: string;
+  /** Pelican's number for the host it goes to. */
+  host: number;
+  /** MB it gets there. */
+  memory: number;
+  /** Its server there, once there is one. */
+  to?: { id: number; uuid: string };
+  /** The backup to use, like World.newest. Not known until the world has been backed up. */
+  from?: string;
+  checksum?: string;
+  /** What to do afterwards: wake it, or leave it asleep because someone went back to a backup. */
+  then: "start" | "stay";
+  /** How often Pelican was asked to fill the server. */
+  tries: number;
+}
+
+/** A world's server on a host it has left. Its files are out of date. */
+export interface Copy {
+  world_id: number;
+  pelican_id: number;
+  pelican_uuid: string;
+  /** It was played in after the last backup, so it holds something that is nowhere else. */
+  unsaved: number;
 }
 
 export type Db = DatabaseSync;
@@ -108,7 +142,15 @@ export function openDb(path: string): Db {
       backup_failed INTEGER NOT NULL DEFAULT 0,
       saving_off INTEGER NOT NULL DEFAULT 0,
       restoring TEXT,
-      broken INTEGER NOT NULL DEFAULT 0
+      broken INTEGER NOT NULL DEFAULT 0,
+      newest TEXT,
+      moving TEXT
+    );
+    CREATE TABLE IF NOT EXISTS world_copies (
+      pelican_id INTEGER PRIMARY KEY,
+      pelican_uuid TEXT NOT NULL,
+      world_id INTEGER NOT NULL REFERENCES worlds(id) ON DELETE CASCADE,
+      unsaved INTEGER NOT NULL DEFAULT 0
     );
     CREATE TABLE IF NOT EXISTS world_packs (
       world_id INTEGER PRIMARY KEY REFERENCES worlds(id) ON DELETE CASCADE,
@@ -131,5 +173,8 @@ export function openDb(path: string): Db {
     END;
     INSERT OR IGNORE INTO world_backups (world_id, changed_at) SELECT id, created_at FROM worlds;
   `);
+  // Databases from before worlds could move.
+  const columns = db.prepare("SELECT name FROM pragma_table_info('world_backups')").all().map((c) => c.name);
+  for (const column of ["newest", "moving"]) if (!columns.includes(column)) db.exec(`ALTER TABLE world_backups ADD COLUMN ${column} TEXT`);
   return db;
 }

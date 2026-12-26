@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { type Auth, SESSION_SECONDS } from "./auth.ts";
 import type { User } from "./db.ts";
@@ -9,6 +10,7 @@ import type { Deck, FileReply } from "./deck.ts";
 import { UserError } from "./errors.ts";
 import type { Backups } from "./backups.ts";
 import type { Friends } from "./friends.ts";
+import type { Moves } from "./moves.ts";
 import type { Signal } from "./pelican.ts";
 import { isUuid, type Players } from "./players.ts";
 import { templates } from "./templates.ts";
@@ -49,12 +51,14 @@ const digest = (text: string) => createHash("sha256").update(text).digest();
 
 const isFile = (data: unknown): data is FileReply => typeof (data as FileReply | null)?.file === "string";
 
+const isStream = (data: unknown): data is { stream: ReadableStream<Uint8Array> } => (data as { stream?: unknown } | null)?.stream instanceof ReadableStream;
+
 const done = async (task: unknown) => {
   await task;
   return {};
 };
 
-export function makeServer(auth: Auth, worlds: Worlds, friends: Friends, backups: Backups, players: Players, deck: Deck, transfers: Transfers, proxyToken?: string) {
+export function makeServer(auth: Auth, worlds: Worlds, friends: Friends, backups: Backups, players: Players, deck: Deck, transfers: Transfers, moves: Moves, proxyToken?: string) {
   const setCookie = (res: ServerResponse, token: string, seconds: number) =>
     res.setHeader("Set-Cookie", `${COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${seconds}`);
 
@@ -69,7 +73,8 @@ export function makeServer(auth: Auth, worlds: Worlds, friends: Friends, backups
     }
     if (path === "/api/deck" || path.startsWith("/api/deck/")) return deck.handle(req, path, readBody);
     // The game host fetches worlds that are moved here. The address itself is the secret.
-    const transfer = /^GET \/api\/transfers\/([0-9a-f]{64})\/(pack|world)$/.exec(route);
+    const transfer = /^GET \/api\/transfers\/([0-9a-f]{64})\/(pack|world|backup)$/.exec(route);
+    if (transfer?.[2] === "backup") return moves.fetch(transfer[1]!);
     if (transfer) return transfers.fetch(transfer[1]!, transfer[2]!);
     const body = req.method === "GET" ? {} : await readBody(req);
 
@@ -101,6 +106,9 @@ export function makeServer(auth: Auth, worlds: Worlds, friends: Friends, backups
       await worlds.remove(user, Number(match[1]));
       return {};
     }
+
+    const rescue = /^POST \/api\/worlds\/(\d+)\/rescue$/.exec(route);
+    if (rescue) return moves.rescue(user, Number(rescue[1]));
 
     const copies = /^(GET|POST) \/api\/worlds\/(\d+)\/backups(?:\/([0-9a-f-]+))?$/.exec(route);
     if (copies?.[1] === "GET" && !copies[3]) return backups.list(user, Number(copies[2]));
@@ -143,6 +151,11 @@ export function makeServer(auth: Auth, worlds: Worlds, friends: Friends, backups
           return;
         }
         res.setHeader("Cache-Control", "no-store");
+        if (isStream(data)) {
+          res.setHeader("Content-Type", "application/gzip");
+          await pipeline(Readable.from(data.stream), res).catch((e) => console.error("sending a backup:", e.message));
+          return;
+        }
         if (isFile(data)) {
           res.setHeader("Content-Type", "application/gzip");
           res.setHeader("Content-Length", data.bytes ?? (await stat(data.file)).size);
