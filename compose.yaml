@@ -4,7 +4,7 @@ name: doodcraft
 services:
   # Prepares everything, then stops. It is meant to show as "exited".
   setup:
-    image: ghcr.io/jinthagerman/doodcraft-setup:0.1.0
+    image: ghcr.io/jinthagerman/doodcraft-setup:0.1.1
     container_name: doodcraft-setup
     environment: &panel-settings
       APP_URL: http://${NAS_IP}:8000
@@ -15,6 +15,7 @@ services:
       DB_CONNECTION: sqlite
       MAIL_MAILER: log
       NAS_IP: ${NAS_IP}
+      DOODCRAFT_PORT: ${DOODCRAFT_PORT:-8080}
       GAME_HOST_IP: ${GAME_HOST_IP}
       JOIN_DOMAIN: ${JOIN_DOMAIN}
       NAS_BACKUP_FOLDER: ${NAS_BACKUP_FOLDER:-}
@@ -41,16 +42,16 @@ services:
       - ./data/pelican:/pelican-data
 
   doodcraft:
-    image: &doodcraft ghcr.io/jinthagerman/doodcraft:0.1.0
+    image: &doodcraft ghcr.io/jinthagerman/doodcraft:0.1.1
     container_name: doodcraft
     restart: unless-stopped
     init: true
     depends_on: { setup: { condition: service_completed_successfully } }
-    ports: ["8080:8080"]
+    ports: ["${DOODCRAFT_PORT:-8080}:8080"]
     environment:
       PELICAN_URL: http://panel
       # The game host fetches worlds from here that are moved over from Prism Deck.
-      DOODCRAFT_URL: http://${NAS_IP}:8080
+      DOODCRAFT_URL: http://${NAS_IP}:${DOODCRAFT_PORT:-8080}
       BACKUP_FILES_URL: http://backup-files:8070
       MAX_IMPORT_MB: ${MAX_IMPORT_MB:-8192}
       JOIN_DOMAIN: ${JOIN_DOMAIN}
@@ -66,7 +67,7 @@ services:
 
   # What players connect to. The only thing here that your router forwards a port to, so it gets no folder but its own settings.
   velocity:
-    image: ghcr.io/jinthagerman/doodcraft-velocity:0.1.0
+    image: ghcr.io/jinthagerman/doodcraft-velocity:0.1.1
     container_name: doodcraft-velocity
     restart: unless-stopped
     init: true

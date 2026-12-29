@@ -19,7 +19,8 @@ Do this before anything else, as Synology's Linux is older than what this was te
 1. Install **Container Manager** from Package Center. It makes a shared folder named `docker`.
 2. Download [doodcraft-nas.zip](https://github.com/jinthagerman/doodcraft/releases/latest/download/doodcraft-nas.zip). In File
    Station, put it in `docker` and choose **Extract here**, so that `docker/doodcraft/compose.yaml` exists.
-3. In that folder, copy `nas.env.example` to `.env` and fill it in with a text editor.
+3. In that folder, copy `nas.env.example` to `.env` and fill it in with a text editor. If something on the NAS already uses
+   port 8080, such as UniFi, change `DOODCRAFT_PORT` and use that port below.
 4. **Control Panel > Shared Folder**: create `doodcraft-backups`. The project needs it to start.
 5. In Container Manager choose **Project > Create**. Name it `doodcraft`, pick the folder, use the existing `compose.yaml`,
    and let it build. It downloads about 500 MB the first time.

@@ -83,6 +83,7 @@ folder() { # everything one host needs: folder name, Pelican's number, address
   grep -q '^token: .' "$to/wings.yml" || fail "Pelican gave no settings for Wings"
   {
     echo "NAS_IP=$NAS_IP"
+    echo "DOODCRAFT_PORT=${DOODCRAFT_PORT:-8080}"
     echo "GAME_HOST_IP=$3"
     echo "NAS_BACKUP_FOLDER=${NAS_BACKUP_FOLDER:-}"
   } > "$to/settings"

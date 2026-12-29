@@ -20,7 +20,7 @@ echo "== Checking the network"
 hostname -I | tr ' ' '\n' | grep -qxF "$GAME_HOST_IP" ||
   fail "this machine's address is $(hostname -I | cut -d' ' -f1), but the NAS expects $GAME_HOST_IP. Change GAME_HOST_IP on the NAS, build the project again and copy the folder again."
 command -v curl >/dev/null || { apt-get update -qq; apt-get install -y -qq curl >/dev/null; }
-for url in "http://$NAS_IP:8000/up" "http://$NAS_IP:8080/"; do
+for url in "http://$NAS_IP:8000/up" "http://$NAS_IP:$(get DOODCRAFT_PORT)/"; do
   # It may still be starting.
   curl -fs -m 10 --retry 12 --retry-delay 5 --retry-all-errors --retry-max-time 60 -o /dev/null "$url" || fail "can't reach $url. Is the project running on the NAS?"
 done
