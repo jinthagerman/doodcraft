@@ -10,6 +10,9 @@ data/doodcraft/*
 !data/config/
 data/config/*
 !data/config/.gitkeep
+!data/proxy/
+data/proxy/*
+!data/proxy/.gitkeep
 *.db
 *.db-*
 .DS_Store

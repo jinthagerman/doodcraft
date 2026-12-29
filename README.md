@@ -56,7 +56,7 @@ the world's guest list, wakes the world if it sleeps, and says where it is. The 
 Anyone who isn't on it is refused and wakes nothing. If doodcraft can't be reached, nobody gets in.
 
 Set `JOIN_DOMAIN`, `PROXY_TOKEN` and `VELOCITY_SECRET`. Each world is switched over the next time it starts, and from then
-on only accepts players from the proxy. `game-host/velocity.sh` builds the plugin and runs Velocity with it.
+on only accepts players from the proxy. `proxy/Dockerfile` builds the plugin and runs Velocity with it.
 
 Doodcraft writes each world's whitelist itself, so changes made with Minecraft's `/whitelist` command are lost.
 

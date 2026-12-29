@@ -30,10 +30,10 @@ services:
     volumes:
       - ./nas:/setup:ro
       - ./game-host:/game-host:ro
-      - ./proxy:/proxy:ro
       - ./data/pelican:/pelican-data
       - ./data/doodcraft:/doodcraft-data
       - ./data/config:/config
+      - ./data/proxy:/proxy-config
       - ./to-game-host:/to-game-host
 
   panel:
@@ -70,6 +70,24 @@ services:
     volumes:
       - ./data/doodcraft:/data
       - ./data/config:/config:ro
+
+  # What players connect to. The only thing here that your router forwards a port to, so it gets no folder but its own settings.
+  velocity:
+    build: ./proxy
+    image: doodcraft-velocity
+    container_name: doodcraft-velocity
+    restart: unless-stopped
+    init: true
+    depends_on: { doodcraft: { condition: service_started } }
+    ports: ["25565:25565"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    environment:
+      DOODCRAFT_URL: http://doodcraft:8080
+      TZ: ${TZ:-Etc/UTC}
+    volumes:
+      - ./data/proxy:/config:ro
 
   # Lets worlds move away from a game host that is off. Only root may read the backups, so this is apart from doodcraft, sees
   # nothing else, and has no port of its own on the NAS.

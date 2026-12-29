@@ -1,5 +1,5 @@
 #!/bin/bash
-# Make this machine run the worlds: Wings, Velocity, and world backups on the NAS. Safe to run again.
+# Make this machine run worlds: Wings, and world backups on the NAS. Safe to run again.
 # The NAS puts this file in a folder together with everything it needs. Run it there: sudo bash install.sh
 set -euo pipefail
 export NEEDRESTART_SUSPEND=1
@@ -81,24 +81,10 @@ for _ in $(seq 60); do
 done
 [ -n "${ready:-}" ] || { journalctl -u wings -n 20 --no-pager >&2; fail "Wings did not start"; }
 
-if [ "$(get PROXY)" = no ]; then
-  # Players connect to the first game host, which reaches the worlds here over the home network.
-  echo
-  echo "Ready. Worlds will use this machine when there is more room here, or when another one is off."
-  echo "Forward nothing on your router to it. This folder holds keys and is no longer needed. Delete it here and on the NAS: rm -r '$PWD'"
-  exit 0
-fi
-
-echo "== Velocity"
-PROXY_TOKEN=$(get PROXY_TOKEN) VELOCITY_SECRET=$(get VELOCITY_SECRET) DOODCRAFT_URL=http://$NAS_IP:8080 bash ./velocity.sh ./proxy
-code=$(curl -s -m 10 -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{}' \
-  -H @<(echo "Authorization: Bearer $(get PROXY_TOKEN)") "http://$NAS_IP:8080/api/proxy/join")
-[ "$code" = 403 ] || fail "doodcraft did not accept Velocity's token (answer $code). Copy the folder from the NAS again."
-
 if command -v ufw >/dev/null && ufw status | grep -q '^Status: active'; then
-  echo "NOTE: the ufw firewall is on. Allow 25565/tcp for players, and 8081/tcp from your home network for Pelican."
+  echo "NOTE: the ufw firewall is on. Allow 8081/tcp and 25570-25599/tcp from your home network."
 fi
 echo
-echo "Ready. This machine has $(awk '/MemTotal/ {printf "%.0f", $2/1048576}' /proc/meminfo) GB of memory; MAX_AWAKE_MEMORY_MB on the NAS decides how much of it worlds may use."
-echo "Forward only TCP port 25565 on your router, to $GAME_HOST_IP."
+echo "Ready. This machine has $(awk '/MemTotal/ {printf "%.0f", $2/1048576}' /proc/meminfo) GB of memory; the settings on the NAS decide how much of it worlds may use."
+echo "Forward nothing on your router to this machine. Players connect to the NAS, which reaches the worlds here."
 echo "This folder holds keys and is no longer needed. Delete it here and on the NAS: rm -r '$PWD'"

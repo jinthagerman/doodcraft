@@ -64,6 +64,10 @@ fi
 setting PELICAN_OWNER_ID "$(get owner)"
 [ -n "$(saved PROXY_TOKEN)" ] || setting PROXY_TOKEN "$(random)"
 [ -n "$(saved VELOCITY_SECRET)" ] || setting VELOCITY_SECRET "$(random)"
+# Players connect to Velocity, so it gets these two and none of Pelican's keys. It runs as user 1001.
+(umask 077; printf 'PROXY_TOKEN=%s\nVELOCITY_FORWARDING_SECRET=%s\n' "$(saved PROXY_TOKEN)" "$(saved VELOCITY_SECRET)" > /proxy-config/proxy.env)
+chown -R 1001:1001 /proxy-config
+chmod 700 /proxy-config
 # The doodcraft container runs as this user.
 mkdir -p /doodcraft-data
 chown -R 1000:1000 /doodcraft-data /config/doodcraft.env
@@ -71,7 +75,7 @@ chmod 700 /doodcraft-data
 
 echo "== Folders for the game hosts"
 rm -rf /to-game-host/doodcraft /to-game-host/doodcraft-*
-folder() { # everything one host needs: folder name, Pelican's number, address, whether players connect to it
+folder() { # everything one host needs: folder name, Pelican's number, address
   to=/to-game-host/$1
   mkdir -p "$to"
   cp -R /game-host/. "$to/"
@@ -81,17 +85,9 @@ folder() { # everything one host needs: folder name, Pelican's number, address, 
     echo "NAS_IP=$NAS_IP"
     echo "GAME_HOST_IP=$3"
     echo "NAS_BACKUP_FOLDER=${NAS_BACKUP_FOLDER:-}"
-    echo "PROXY=$4"
   } > "$to/settings"
-  [ "$4" = yes ] || return 0
-  cp -R /proxy "$to/proxy"
-  {
-    echo "JOIN_DOMAIN=$JOIN_DOMAIN"
-    echo "PROXY_TOKEN=$(saved PROXY_TOKEN)"
-    echo "VELOCITY_SECRET=$(saved VELOCITY_SECRET)"
-  } >> "$to/settings"
 }
-folder doodcraft "$node" "$GAME_HOST_IP" yes
+folder doodcraft "$node" "$GAME_HOST_IP"
 hosts="$node,game-host,http://$GAME_HOST_IP:8081,$MAX_AWAKE_MEMORY_MB"
 for host in ${MORE_GAME_HOSTS:-}; do
   name=${host%%=*} rest=${host#*=}
@@ -99,7 +95,7 @@ for host in ${MORE_GAME_HOSTS:-}; do
   result=$(panel /setup/pelican.php "$name" "$ip" "$ip" 25570 25599 8081 keep)
   node=$(get node)
   [ -n "$node" ] || fail "Pelican did not answer as expected"
-  folder "doodcraft-$name" "$node" "$ip" no
+  folder "doodcraft-$name" "$node" "$ip"
   hosts="$hosts $node,$name,http://$ip:8081,$memory"
 done
 setting GAME_HOSTS "$hosts"

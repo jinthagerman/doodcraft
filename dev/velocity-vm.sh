@@ -17,7 +17,10 @@ default VELOCITY_SECRET "$(openssl rand -hex 32)"
 get() { sed -n "s/^$1=//p" .env; }
 
 # The settings go in through a file, so they never show up in a list of running programs.
-COPYFILE_DISABLE=1 tar cf - --no-xattrs proxy game-host | vm sh -c 'rm -rf /opt/doodcraft && mkdir /opt/doodcraft && tar xf - -C /opt/doodcraft'
-printf 'export PROXY_TOKEN=%s VELOCITY_SECRET=%s DOODCRAFT_URL=http://host.lima.internal:8080\n' "$(get PROXY_TOKEN)" "$(get VELOCITY_SECRET)" |
-  vm sh -c 'umask 077; cat > /opt/doodcraft/settings; . /opt/doodcraft/settings; bash /opt/doodcraft/game-host/velocity.sh /opt/doodcraft/proxy'
+COPYFILE_DISABLE=1 tar cf - --no-xattrs proxy | vm sh -c 'rm -rf /opt/doodcraft && mkdir /opt/doodcraft && tar xf - -C /opt/doodcraft'
+printf 'PROXY_TOKEN=%s\nVELOCITY_FORWARDING_SECRET=%s\nDOODCRAFT_URL=http://host.lima.internal:8080\n' "$(get PROXY_TOKEN)" "$(get VELOCITY_SECRET)" |
+  vm sh -c 'umask 077; cat > /opt/doodcraft/proxy.env'
+vm docker build -q -t doodcraft-velocity /opt/doodcraft/proxy
+vm sh -c 'docker rm -f velocity >/dev/null 2>&1 || true'
+vm docker run -d --name velocity --restart unless-stopped --network host --memory 512m --env-file /opt/doodcraft/proxy.env doodcraft-velocity
 echo "Done. Restart doodcraft, then join <world>.$(get JOIN_DOMAIN) from this Mac."

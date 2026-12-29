@@ -6,10 +6,15 @@ show-max-players = 20
 # Microsoft confirms who every player is. Whitelists mean nothing without this.
 online-mode = true
 player-info-forwarding-mode = "modern"
-forwarding-secret-file = "forwarding.secret"
+# The secret itself comes from VELOCITY_FORWARDING_SECRET.
+forwarding-secret-file = ""
 
 # None: the doodcraft plugin adds worlds as people join them.
 [servers]
 try = []
 
 [forced-hosts]
+
+[advanced]
+# Milliseconds between logins from one address. Everyone at home can look like one address, so keep it short.
+login-ratelimit = 1000

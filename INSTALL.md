@@ -2,8 +2,9 @@
 
 Two machines, both on your home network:
 
-- **NAS**, always on: Pelican, the doodcraft page, and the backups. Needs Docker and about 1 GB of free memory.
-- **Game host**: the worlds, and Velocity, which players connect to. Ubuntu Server 24.04, connected by cable.
+- **NAS**, always on: Pelican, the doodcraft page, the backups, and Velocity, which players connect to. Needs Docker and about
+  1.5 GB of available memory.
+- **Game host**: the worlds. Ubuntu Server 24.04, connected by cable.
 
 The steps are for a Synology with DSM 7.2 or newer. Menus may be named slightly differently in your version.
 
@@ -23,7 +24,7 @@ Do this before anything else, as Synology's Linux is older than what this was te
 5. In Container Manager choose **Project > Create**. Name it `doodcraft`, pick the folder, use the existing `compose.yaml`,
    and let it build.
 
-After a minute `doodcraft` and `doodcraft-panel` should be healthy, and `http://NAS_IP:8080` should show "Who's playing?".
+After a minute or two `doodcraft`, `doodcraft-panel` and `doodcraft-velocity` should be healthy, and `http://NAS_IP:8080` should show "Who's playing?".
 `doodcraft-setup` is meant to have stopped. If it stopped with an error, the last line of its log says what to fix. Then
 choose **Action > Build** again.
 
@@ -65,9 +66,10 @@ To join a Cobblemon world, install the pack named on its card in Prism.
 ## 6. Joining
 
 - **DNS:** `*.JOIN_DOMAIN` has to point to your public address, without a proxy such as Cloudflare's in between.
-- **Router:** forward TCP port **25565 to the game host, and nothing else**. Never forward 8000, 8080, 8081, 2022 or 25570-25599.
+- **Router:** forward TCP port **25565 to the NAS, and nothing else**. Never forward 8000, 8080, 8081, 2022 or
+  25570-25599, nor DSM's own ports 5000 and 5001.
 - **At home,** the same names have to work. If they don't, your router can't reach its own public address. Point
-  `*.JOIN_DOMAIN` to `GAME_HOST_IP` in your home DNS.
+  `*.JOIN_DOMAIN` to `NAS_IP` in your home DNS.
 
 Test from outside too, for example with a laptop on a phone's hotspot.
 
@@ -80,7 +82,7 @@ name, address and backups stay the same. This takes a minute or two, and whoever
 2. Add it to `MORE_GAME_HOSTS` in `.env`, for example `mini=192.168.1.21=8192`, and add its address to the NFS rule in step 3.
 3. Build the project again. Copy `to-game-host/doodcraft-mini` to the new machine and run `sudo bash install.sh` in it.
 
-- **Players still connect to the first game host**, which runs Velocity. While that one is off nobody can join, wherever the worlds are.
+- **Players always connect to the NAS**, wherever the worlds are. Any game host can be off, as long as another has room.
 - **If a host breaks off in the middle of a game,** its world is not moved by itself, because what was built since the last backup is
   only there. A parent can turn the host back on, or press **Go on from the last backup**.
 - **Old copies** stay behind in Pelican, marked "(old copy)", with their backups. They take disk space, but are never started. To
@@ -91,10 +93,11 @@ name, address and backups stay the same. This takes a minute or two, and whoever
 - **More memory in the game host:** raise `MAX_AWAKE_MEMORY_MB` in `.env` and build the project again.
 - **Pelican's login** is in `data/config/pelican-login.txt`.
 - **Updating:** put the new files over the old ones, keeping `.env`, `data` and `database-copies`. Build the project again,
-  copy the new `to-game-host/doodcraft` over and run `install.sh` again. That briefly disconnects players.
+  copy the new `to-game-host/doodcraft` over and run `install.sh` again. Building can disconnect players.
 - **A changed address:** change it in `.env`, then do the same as for updating.
-- **If the NAS is off,** worlds that are awake keep running, but nobody new can join and no backups are made. Everything
-  continues by itself once it is back.
+- **If the NAS is off or restarts,** everyone is disconnected, nobody can join, and no backups are made. Worlds that are awake
+  keep running, and everything continues by itself once it is back.
+- **If players lag** while the NAS converts video or unpacks downloads, limit how much those may do at once.
 - **If the NAS breaks,** you lose the backups with it. Have Hyper Backup copy `doodcraft-backups` and
   `docker/doodcraft/database-copies` somewhere else.
 
