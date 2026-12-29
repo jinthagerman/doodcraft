@@ -1,0 +1,73 @@
+# Tests every push. A tag like v0.1.0 also publishes the images and doodcraft-nas.zip.
+name: Test and release
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 22 }
+      - run: npm ci --ignore-scripts
+      - run: npm run typecheck
+      - run: npm test
+      - name: The version is the same everywhere
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          [ "$(grep -oE 'ghcr.io/jinthagerman/[a-z-]+:.*' compose.yaml | cut -d: -f2 | sort -u)" = "$version" ]
+          case "$GITHUB_REF" in refs/tags/*) [ "$GITHUB_REF_NAME" = "v$version" ] ;; esac
+
+  images:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        include:
+          - { name: doodcraft, context: ., file: Dockerfile }
+          - { name: doodcraft-setup, context: ., file: nas/Dockerfile }
+          - { name: doodcraft-velocity, context: proxy, file: proxy/Dockerfile }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: version
+        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ghcr.io/jinthagerman/${{ matrix.name }}:${{ steps.version.outputs.version }}
+          labels: org.opencontainers.image.source=https://github.com/jinthagerman/doodcraft
+
+  zip:
+    needs: images
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: bash nas/make-zip.sh
+      - run: gh release create "$GITHUB_REF_NAME" doodcraft-nas.zip --verify-tag --generate-notes --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}

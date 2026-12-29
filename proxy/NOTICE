@@ -1,0 +1,5 @@
+This image holds, unchanged, Velocity 4.4.1 and the Java image it runs in, with doodcraft's plugin added.
+
+Velocity      GPL-3.0       https://github.com/PaperMC/Velocity  (licence in LICENSE-VELOCITY)
+Java image    MIT           https://github.com/pelican-eggs/yolks
+doodcraft     BSD-3-Clause  https://github.com/jinthagerman/doodcraft

@@ -1,0 +1,6 @@
+# Builds the images from this folder instead of downloading them. First build, then start:
+#   docker compose -f compose.yaml -f compose.build.yaml build && docker compose up -d
+services:
+  setup: { build: { context: ., dockerfile: nas/Dockerfile } }
+  doodcraft: { build: . }
+  velocity: { build: ./proxy }

@@ -124,6 +124,9 @@ and `limactl delete --force pelican` removes it with every world in it.
 Names and skins are looked up at Mojang. `npm test` runs everything against the pretend Pelican in `src/fake-pelican.ts`. `npm install` is only needed for
 `npm run typecheck`. New kinds of world go in `src/templates.ts`.
 
+`compose.build.yaml` builds the NAS's images from this folder. To release, set the new version in `package.json` and `compose.yaml`,
+and push a tag such as `v0.1.0`. GitHub then runs the tests and publishes the images and `doodcraft-nas.zip`.
+
 ## License
 
 [BSD 3-Clause](LICENSE). Pelican, Minecraft, Paper, Velocity and mods are downloaded during setup or when a world is made, and have their own licenses.

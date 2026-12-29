@@ -16,6 +16,7 @@ data/proxy/*
 *.db
 *.db-*
 .DS_Store
+doodcraft-nas.zip
 to-game-host/*
 !to-game-host/.gitkeep
 database-copies/*

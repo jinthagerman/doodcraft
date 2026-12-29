@@ -4,11 +4,8 @@ name: doodcraft
 services:
   # Prepares everything, then stops. It is meant to show as "exited".
   setup:
-    image: &panel ghcr.io/pelican/panel:v1.0.0
+    image: ghcr.io/jinthagerman/doodcraft-setup:0.1.0
     container_name: doodcraft-setup
-    user: root
-    entrypoint: [/bin/ash, /setup/setup.sh]
-    command: []
     environment: &panel-settings
       APP_URL: http://${NAS_IP}:8000
       # Without this it only answers to the name in APP_URL, and gives doodcraft empty pages.
@@ -26,10 +23,7 @@ services:
       MORE_GAME_HOSTS: ${MORE_GAME_HOSTS:-}
       # Pelican allows two backups in ten minutes otherwise, and worlds are backed up before they move.
       BACKUP_THROTTLE_PERIOD: 0
-    healthcheck: { disable: true }
     volumes:
-      - ./nas:/setup:ro
-      - ./game-host:/game-host:ro
       - ./data/pelican:/pelican-data
       - ./data/doodcraft:/doodcraft-data
       - ./data/config:/config
@@ -37,7 +31,7 @@ services:
       - ./to-game-host:/to-game-host
 
   panel:
-    image: *panel
+    image: ghcr.io/pelican/panel:v1.0.0
     container_name: doodcraft-panel
     restart: unless-stopped
     depends_on: { setup: { condition: service_completed_successfully } }
@@ -47,8 +41,7 @@ services:
       - ./data/pelican:/pelican-data
 
   doodcraft:
-    build: .
-    image: doodcraft
+    image: &doodcraft ghcr.io/jinthagerman/doodcraft:0.1.0
     container_name: doodcraft
     restart: unless-stopped
     init: true
@@ -73,8 +66,7 @@ services:
 
   # What players connect to. The only thing here that your router forwards a port to, so it gets no folder but its own settings.
   velocity:
-    build: ./proxy
-    image: doodcraft-velocity
+    image: ghcr.io/jinthagerman/doodcraft-velocity:0.1.0
     container_name: doodcraft-velocity
     restart: unless-stopped
     init: true
@@ -92,7 +84,7 @@ services:
   # Lets worlds move away from a game host that is off. Only root may read the backups, so this is apart from doodcraft, sees
   # nothing else, and has no port of its own on the NAS.
   backup-files:
-    image: doodcraft
+    image: *doodcraft
     container_name: doodcraft-backup-files
     restart: unless-stopped
     init: true
@@ -105,7 +97,7 @@ services:
 
   # Copies both databases into database-copies/ every night. Worlds are backed up separately.
   database-copies:
-    image: doodcraft
+    image: *doodcraft
     container_name: doodcraft-database-copies
     restart: unless-stopped
     init: true

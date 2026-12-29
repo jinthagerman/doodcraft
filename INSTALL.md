@@ -17,12 +17,12 @@ In your router, give both machines a fixed address. Write them down: they are `N
 Do this before anything else, as Synology's Linux is older than what this was tested on.
 
 1. Install **Container Manager** from Package Center. It makes a shared folder named `docker`.
-2. On GitHub choose **Code > Download ZIP**. In File Station, put it in `docker`, extract it, and rename the folder to
-   `doodcraft`, so that `docker/doodcraft/compose.yaml` exists.
+2. Download [doodcraft-nas.zip](https://github.com/jinthagerman/doodcraft/releases/latest/download/doodcraft-nas.zip). In File
+   Station, put it in `docker` and choose **Extract here**, so that `docker/doodcraft/compose.yaml` exists.
 3. In that folder, copy `nas.env.example` to `.env` and fill it in with a text editor.
 4. **Control Panel > Shared Folder**: create `doodcraft-backups`. The project needs it to start.
 5. In Container Manager choose **Project > Create**. Name it `doodcraft`, pick the folder, use the existing `compose.yaml`,
-   and let it build.
+   and let it build. It downloads about 500 MB the first time.
 
 After a minute or two `doodcraft`, `doodcraft-panel` and `doodcraft-velocity` should be healthy, and `http://NAS_IP:8080` should show "Who's playing?".
 `doodcraft-setup` is meant to have stopped. If it stopped with an error, the last line of its log says what to fix. Then
@@ -92,9 +92,10 @@ name, address and backups stay the same. This takes a minute or two, and whoever
 
 - **More memory in the game host:** raise `MAX_AWAKE_MEMORY_MB` in `.env` and build the project again.
 - **Pelican's login** is in `data/config/pelican-login.txt`.
-- **Updating:** put the new files over the old ones, keeping `.env`, `data` and `database-copies`. Build the project again,
-  copy the new `to-game-host/doodcraft` over and run `install.sh` again. Building can disconnect players.
-- **A changed address:** change it in `.env`, then do the same as for updating.
+- **Updating:** replace `compose.yaml` with the one in the newest `doodcraft-nas.zip` and build the project again, which
+  disconnects players. If the release notes say so, also copy the new `to-game-host/doodcraft` over and run `install.sh` again.
+- **A changed address:** change it in `.env`, build the project again, copy the new `to-game-host/doodcraft` over and run
+  `install.sh` again.
 - **If the NAS is off or restarts,** everyone is disconnected, nobody can join, and no backups are made. Worlds that are awake
   keep running, and everything continues by itself once it is back.
 - **If players lag** while the NAS converts video or unpacks downloads, limit how much those may do at once.
@@ -107,6 +108,7 @@ name, address and backups stay the same. This takes a minute or two, and whoever
 
 1. Stop the project and rename `data` to `data-old`.
 2. Make a new `data` folder, and copy everything inside `database-copies/<date>` into it, including the hidden `pelican/.env`.
+   Add empty folders named `proxy` and `no-backups`.
 3. Build the project again.
 
 The worlds themselves are on the game host and aren't touched by this. Worlds made after that night will be missing from the page.
