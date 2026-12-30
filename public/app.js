@@ -190,6 +190,7 @@ function worldCard(world, reload) {
     });
   const buttons = world.actions.map((a) => act(ACTION[a], "POST", `worlds/${world.id}/${a}`, a === "start"));
   if (world.backup) buttons.push(el("button", { textContent: "Backups", onclick: (e) => press(e.currentTarget, () => showBackups(world)) }));
+  if (world.canChange) buttons.push(el("button", { textContent: "Settings", onclick: (e) => press(e.currentTarget, () => showSettings(world)) }));
   if (world.canRescue) {
     buttons.push(sureButton("Go on from the last backup", "Really leave the rest behind?", async () => {
       await api("POST", `worlds/${world.id}/rescue`);
@@ -254,6 +255,46 @@ async function showBackups({ id }) {
         go);
     }),
     ...(backups.length ? [] : [el("p", { className: "soft", textContent: "None yet. The first one is made when the world goes to sleep." })]),
+  );
+}
+
+// ---- rename and delete, for parents ----
+
+async function showSettings({ id }) {
+  const [me, { worlds }] = await Promise.all([api("GET", "me"), api("GET", "worlds")]);
+  const world = worlds.find((w) => w.id === id);
+  if (!world) return showHome();
+  const { bar } = header(me, "settings");
+  const gone = ["asleep", "failed", "broken", "missing"].includes(world.status);
+  clearInterval(poll);
+
+  const name = el("input", { id: "new-name", maxLength: 24, required: true, autocomplete: "off", value: world.name });
+  const rename = el("button", { className: "main", textContent: "Rename" });
+  const typed = el("input", { id: "delete-name", maxLength: 24, required: true, autocomplete: "off" });
+  const remove = el("button", { className: "danger", textContent: "Delete for good" });
+  const form = (button, task, ...inside) => el("form", { onsubmit: (e) => (e.preventDefault(), press(button, task)) }, ...inside, el("div", { style: "margin-top: 16px" }, button));
+
+  app.replaceChildren(
+    bar,
+    el("h2", { textContent: `Settings of ${world.name}` }),
+    el("section", { className: "card" }, form(rename, async () => {
+      const now = await api("POST", `worlds/${id}/name`, { name: name.value });
+      await showHome();
+      say(`It is called ${now.name} now.`);
+    },
+      el("label", { htmlFor: "new-name", textContent: "Name" }), name,
+      el("p", { className: "soft", textContent: "The address changes with it. The old address keeps working." }))),
+    el("h2", { textContent: "Delete this world" }),
+    el("section", { className: "card" }, gone
+      ? form(remove, async () => {
+        say("Deleting. This can take a minute.");
+        await api("POST", `worlds/${id}/delete`, { name: typed.value });
+        await showHome();
+        say(`${world.name} is deleted.`);
+      },
+        el("p", { className: "failed", textContent: "This deletes everything built in it and all of its backups. Nobody can bring it back." }),
+        el("label", { htmlFor: "delete-name", textContent: `Type ${world.name} to delete it` }), typed)
+      : el("p", { textContent: "Put the world to sleep first." })),
   );
 }
 

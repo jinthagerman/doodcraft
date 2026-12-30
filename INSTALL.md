@@ -86,8 +86,8 @@ name, address and backups stay the same. This takes a minute or two, and whoever
 - **Players always connect to the NAS**, wherever the worlds are. Any game host can be off, as long as another has room.
 - **If a host breaks off in the middle of a game,** its world is not moved by itself, because what was built since the last backup is
   only there. A parent can turn the host back on, or press **Go on from the last backup**.
-- **Old copies** stay behind in Pelican, marked "(old copy)", with their backups. They take disk space, but are never started. To
-  delete a world for good, delete those too.
+- **Old copies** stay behind in Pelican, marked "(old copy)", with their backups. They take disk space, but are never started.
+  Deleting a world on the page deletes those too.
 
 ## Looking after it
 

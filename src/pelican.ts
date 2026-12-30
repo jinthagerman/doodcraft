@@ -195,6 +195,15 @@ export class Pelican {
     await this.request("PATCH", `/api/application/servers/${id}/details`, { external_id, user, description, name });
   }
 
+  /** Delete a server with its files and backups. Fine if it is gone already. */
+  async remove(id: number) {
+    try {
+      await this.request("DELETE", `/api/application/servers/${id}`, undefined, undefined, 60_000);
+    } catch (e) {
+      if (!(e instanceof PelicanError && e.status === 404)) throw e;
+    }
+  }
+
   /** When a file was last changed in Pelican or over SFTP, by a person or by doodcraft. 0 for never. */
   async lastEdit(uuid: string): Promise<number> {
     const times = await Promise.all(

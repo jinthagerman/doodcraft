@@ -319,6 +319,74 @@ test("a world can only be taken off the list once its server is gone", async () 
   assert.deepEqual((await alex("GET", "worlds")).data.worlds, []);
 });
 
+test("a parent renames a world, and its old addresses keep working", async () => {
+  const { app, fake, as, until, join, invite } = await setupProxy();
+  const [alex, parent] = [await as("Alex", "1111"), await as("Parent", "9999")];
+  const { id } = (await alex("POST", "worlds", { name: "Sky Base", template: "survival" })).data;
+  await alex("POST", "worlds", { name: "Other", template: "survival" });
+  await until(alex, "Sky Base", "awake");
+  await until(alex, "Other", "awake");
+  await invite(alex, id);
+  const rename = (name: string, call = parent) => call("POST", `worlds/${id}/name`, { name });
+
+  assert.equal((await rename("Mine", alex)).status, 403);
+  assert.equal((await alex("GET", "worlds")).data.worlds[0].canChange, false);
+  for (const name of ["", "???", "x".repeat(25)]) assert.equal((await rename(name)).status, 400);
+  assert.equal((await rename("other")).status, 409);
+
+  const renamed = await rename("Robin/Kim");
+  assert.equal(renamed.data.name, "Robin/Kim");
+  assert.equal(renamed.data.address, "robin-kim.mc.example");
+  assert.equal(renamed.data.status, "awake", "nobody is thrown out");
+  assert.equal([...fake.servers.values()][0]!.name, "Robin/Kim");
+  for (const address of ["robin-kim.mc.example", "sky-base.mc.example"]) assert.equal((await join(address, FRIEND)).data.title, "Robin/Kim");
+  assert.equal((await alex("POST", "worlds", { name: "Sky Base", template: "survival" })).status, 409, "or the old address would lead there");
+  assert.equal((await rename("Robin & Kim")).data.address, "robin-kim.mc.example", "only the name differs");
+
+  // And back to its first name.
+  assert.equal((await rename("Sky Base")).data.address, "sky-base.mc.example");
+  assert.equal((await join("robin-kim.mc.example", FRIEND)).data.title, "Sky Base");
+  assert.deepEqual(app.worlds.oldAddresses(app.worlds.get(id)), ["robin-kim.mc.example"]);
+});
+
+test("a parent deletes a world for good, but only a sleeping one and by typing its name", async () => {
+  const { fake, db, as, until } = await setup();
+  const [alex, parent] = [await as("Alex", "1111"), await as("Parent", "9999")];
+  const { id } = (await alex("POST", "worlds", { name: "Sky Base", template: "survival" })).data;
+  await alex("POST", "worlds", { name: "Other", template: "survival" });
+  await until(alex, "Sky Base", "awake");
+  await until(alex, "Other", "awake");
+  const remove = (name = "sky base ", call = parent) => call("POST", `worlds/${id}/delete`, { name });
+  assert.match((await remove()).data.error, /Put the world to sleep first/);
+  await alex("POST", `worlds/${id}/stop`);
+  await until(alex, "Sky Base", "asleep");
+  assert.equal((await remove(undefined, alex)).status, 403, "not even its owner");
+  assert.equal((await remove("Other")).status, 400);
+  assert.equal((await remove("")).status, 400);
+
+  // Pelican can't do it.
+  fake.beforeReply = (route) => (route.startsWith("DELETE") ? "drop" : undefined);
+  assert.equal((await remove()).status, 502);
+  await until(alex, "Sky Base", "asleep");
+  // Its answer gets lost, so doodcraft doesn't know that it is gone.
+  fake.beforeReply = (route) => (route.startsWith("DELETE") ? "drop-after" : undefined);
+  assert.equal((await remove()).status, 502);
+  fake.beforeReply = undefined;
+  assert.equal((await until(parent, "Sky Base", "missing")).canRemove, true);
+  assert.equal((await alex("DELETE", `worlds/${id}`)).status, 200);
+
+  assert.deepEqual([...fake.servers.values()].map((s) => s.name), ["Other"]);
+  assert.equal((db.prepare("SELECT count(*) AS n FROM world_backups").get() as any).n, 1);
+  const again = await alex("POST", "worlds", { name: "Sky Base", template: "survival" });
+  assert.equal(again.status, 200, "the name is free again");
+  await until(alex, "Sky Base", "awake");
+  await alex("POST", `worlds/${again.data.id}/stop`);
+  await until(alex, "Sky Base", "asleep");
+  assert.equal((await parent("POST", `worlds/${again.data.id}/delete`, { name: "Sky Base" })).status, 200);
+  assert.deepEqual((await parent("GET", "worlds")).data.worlds.map((w: any) => w.name), ["Other"]);
+  assert.equal(fake.servers.size, 1);
+});
+
 test("the API needs a session and JSON", async () => {
   const { app } = await setup();
   const url = `http://127.0.0.1:${app.port}`;
@@ -1213,6 +1281,41 @@ test("a world wakes on another host when its own is full, as it was, and can com
   assert.equal(current(), first);
   assert.equal(first.files.get("world/tower"), "built");
   assert.equal(fake.servers.size, 3);
+});
+
+test("deleting a world that has moved takes its old copy along, and leaves nothing on a host that is off", async () => {
+  const { fake, app, db, alex, steve, parent, id, until, first, sleep, current } = await twoHosts();
+  await steve("POST", "worlds", { name: "Other", template: "survival" });
+  await until(steve, "Other", "awake");
+  (app.worlds as any).settling.clear();
+  assert.equal((await alex("POST", `worlds/${id}/start`)).data.status, "moving");
+  assert.equal((await parent("POST", `worlds/${id}/name`, { name: "New" })).status, 409, "not while it moves");
+  await until(parent, "Base", "awake");
+  assert.equal((await parent("POST", `worlds/${id}/name`, { name: "New" })).status, 200);
+  assert.deepEqual([first.name, current().name], ["New (old copy)", "New"]);
+  await sleep("New");
+  await app.backups.run();
+  const remove = () => parent("POST", `worlds/${id}/delete`, { name: "New" });
+
+  fake.off.add(1);
+  await app.worlds.refreshAnew();
+  assert.match((await remove()).data.error, /is off/);
+  assert.equal(fake.servers.size, 3);
+  fake.off.clear();
+  await app.worlds.refreshAnew();
+
+  // Only the old copy goes. Until it works, the world must stay whole, and not count on a backup that went with it.
+  db.prepare("UPDATE world_backups SET newest = ? WHERE world_id = ?").run(`${first.uuid}/${first.backups[0]!.uuid}`, id);
+  const main = current().id;
+  fake.beforeReply = (route) => (route === `DELETE /api/application/servers/${main}` ? "drop" : undefined);
+  assert.equal((await remove()).status, 502);
+  fake.beforeReply = undefined;
+  assert.deepEqual([...fake.servers.values()].map((s) => s.name), ["Other", "New"]);
+  const left = app.worlds.get(id);
+  assert.equal(left.newest, null);
+  assert.notEqual(left.changed_at, null);
+  assert.equal((await remove()).status, 200);
+  assert.deepEqual([...fake.servers.values()].map((s) => s.name), ["Other"]);
 });
 
 test("with every host full, nothing moves", async () => {

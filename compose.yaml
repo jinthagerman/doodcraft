@@ -4,7 +4,7 @@ name: doodcraft
 services:
   # Prepares everything, then stops. It is meant to show as "exited".
   setup:
-    image: ghcr.io/jinthagerman/doodcraft-setup:0.1.1
+    image: ghcr.io/jinthagerman/doodcraft-setup:0.1.2
     container_name: doodcraft-setup
     environment: &panel-settings
       APP_URL: http://${NAS_IP}:8000
@@ -36,13 +36,15 @@ services:
     container_name: doodcraft-panel
     restart: unless-stopped
     depends_on: { setup: { condition: service_completed_successfully } }
+    # Uses less memory with these settings. The name has to sort after Pelican's own zz-pelican.conf.
+    command: ["/bin/ash", "-c", "cp /pelican-data/php-small.conf /usr/local/etc/php-fpm.d/zzz-small.conf; exec supervisord -n -c /etc/supervisord.conf"]
     ports: ["8000:80"]
     environment: *panel-settings
     volumes:
       - ./data/pelican:/pelican-data
 
   doodcraft:
-    image: &doodcraft ghcr.io/jinthagerman/doodcraft:0.1.1
+    image: &doodcraft ghcr.io/jinthagerman/doodcraft:0.1.2
     container_name: doodcraft
     restart: unless-stopped
     init: true
@@ -67,7 +69,7 @@ services:
 
   # What players connect to. The only thing here that your router forwards a port to, so it gets no folder but its own settings.
   velocity:
-    image: ghcr.io/jinthagerman/doodcraft-velocity:0.1.1
+    image: ghcr.io/jinthagerman/doodcraft-velocity:0.1.2
     container_name: doodcraft-velocity
     restart: unless-stopped
     init: true

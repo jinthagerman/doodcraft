@@ -21,6 +21,7 @@ button { background: var(--card); border: 2px solid var(--line); cursor: pointer
 button:hover:not(:disabled) { border-color: var(--soft); }
 button:disabled { opacity: 0.5; cursor: default; }
 button.main { background: var(--green); border-color: var(--green); color: #10200b; }
+button.danger { border-color: var(--red); color: var(--red); }
 button.tile { text-align: left; padding: 16px 18px; }
 button.tile .soft { font-weight: 400; display: block; }
 button.tile[aria-pressed="true"] { border-color: var(--green); background: #2a4030; }

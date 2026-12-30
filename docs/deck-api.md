@@ -69,6 +69,7 @@ A token stands for one person, so keep one per Steam account. Store it readable 
   "id": 7, "name": "Sky Base", "owner": "Alex", "mine": true,
   "status": "asleep",
   "address": "sky-base.mc.example.com",
+  "oldAddresses": [],
   "actions": ["start"],
   "minecraft": "26.4.1", "loader": "fabric",
   "canExport": true
@@ -80,7 +81,8 @@ A token stands for one person, so keep one per Steam account. Store it readable 
 - `actions`: exactly the buttons to show, out of `start`, `stop`, `restart`.
 - `loader`: `fabric`, `neoforge`, or `null` for a plain world, also one moved from an instance without a loader. A plain world
   can be joined from any instance with the same `minecraft` version. `minecraft` is `null` while doodcraft doesn't know it yet.
-- `address` can include a port. It is `null` until the world has one.
+- `address` can include a port. It is `null` until the world has one. It changes when a parent renames the world.
+- `oldAddresses`: what it was before, if it was renamed. They keep working, and never come to mean another world.
 - Poll every 4 seconds or slower, and only while the page is open.
 
 ### Joining
@@ -349,6 +351,15 @@ asleep after that. It is `null` only while a new world is building, or when the 
 26 Dec. There is one new `status`, `moving`: `POST …/start` can answer with it instead of `waking`, when the world's own host is full or off.
 It becomes `waking` and `awake` by itself, or `asleep` again if it didn't work. `actions` is empty meanwhile, and joining is refused with a
 sentence to try again in a minute. `address` stays the same. An import shows it as `starting`.
+
+### From doodcraft: worlds can be renamed and deleted (please check)
+
+29 Dec. A parent can rename a world on the page, which changes `name` and `address`, but not `id`. Section "How the plugin uses the rest" says you find a
+world's instance by its `address`: **please also compare with the new `oldAddresses`**, or a renamed world looks like one without an instance.
+Joining by an old address works, so an instance doesn't have to be changed.
+
+A deleted world is gone from `GET /worlds`, and everything under its `id` is `404`. Its name can be used again, by a world with another `id`.
+Neither can be done through this API.
 
 ### From doodcraft: changes since your tests (no answer needed)
 

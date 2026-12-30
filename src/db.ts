@@ -152,6 +152,11 @@ export function openDb(path: string): Db {
       world_id INTEGER NOT NULL REFERENCES worlds(id) ON DELETE CASCADE,
       unsaved INTEGER NOT NULL DEFAULT 0
     );
+    -- What worlds were called before. They can still be joined by these.
+    CREATE TABLE IF NOT EXISTS old_slugs (
+      slug TEXT PRIMARY KEY,
+      world_id INTEGER NOT NULL REFERENCES worlds(id) ON DELETE CASCADE
+    );
     CREATE TABLE IF NOT EXISTS world_packs (
       world_id INTEGER PRIMARY KEY REFERENCES worlds(id) ON DELETE CASCADE,
       needs TEXT NOT NULL

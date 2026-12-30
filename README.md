@@ -7,7 +7,7 @@ A web page where kids create and run their own Minecraft worlds. It sits in fron
 not yet on a real NAS, or with a real Steam Machine. There is no warranty, so keep your own copies of worlds you care about.
 
 - **Kids** pick Survival, Creative or Cobblemon, name the world and press Create. They can wake any world, and stop or restart their own.
-- **Parents** can stop or restart every world. Deleting a world is only possible in Pelican.
+- **Parents** can stop or restart every world, rename it, and delete it with all its backups. A renamed world can still be joined at its old address.
 - **Friends** are added by Minecraft name, for one world or all of a kid's worlds. Their skin is shown to check it's the
   right person. Someone who tried to join without an invitation shows up on the page, and only a parent can let them in.
 - **Family members** add their own Minecraft account once and can then join every world.
@@ -84,6 +84,10 @@ because some of the pack's other mods turn players away who don't have them.
 
 A modded world wakes in about 25 seconds, close to the 30 after which Minecraft gives up. On a slower machine players are
 told to try again in a few seconds. Its backups are about 400 MB, because they include the mods.
+
+## Bring in a world from another server
+
+`dev/send-world.py` makes a new world out of an archive of an old server's folder. It asks for a PIN, and leaves the archive as it is.
 
 ## Several hosts
 

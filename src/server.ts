@@ -107,6 +107,10 @@ export function makeServer(auth: Auth, worlds: Worlds, friends: Friends, backups
       return {};
     }
 
+    const change = /^POST \/api\/worlds\/(\d+)\/(name|delete)$/.exec(route);
+    if (change?.[2] === "name") return worlds.rename(user, Number(change[1]), String(body.name ?? ""));
+    if (change) return done(worlds.delete(user, Number(change[1]), String(body.name ?? "")));
+
     const rescue = /^POST \/api\/worlds\/(\d+)\/rescue$/.exec(route);
     if (rescue) return moves.rescue(user, Number(rescue[1]));
 

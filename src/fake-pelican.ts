@@ -255,9 +255,15 @@ export async function startFakePelican(options: FakeOptions) {
       }));
       return { object: "list", data, meta: { pagination: { total_pages: 1 } } };
     }
-    const one = /^(GET|PATCH|POST) \/api\/application\/servers\/(\d+)(\/build|\/startup|\/details|\/reinstall)?$/.exec(route);
+    const one = /^(GET|PATCH|POST|DELETE) \/api\/application\/servers\/(\d+)(\/build|\/startup|\/details|\/reinstall)?$/.exec(route);
     const chosen = one && servers.get(Number(one[2]));
     if (chosen) {
+      if (one[1] === "DELETE") {
+        if (fake.off.has(chosen.node)) throw new Refusal(500, "The daemon is off.");
+        clearTimeout(chosen.timer);
+        servers.delete(chosen.id);
+        return undefined;
+      }
       if (one[3] === "/details") chosen.name = JSON.parse(text).name;
       if (one[3] === "/startup") {
         const { egg, startup, environment } = JSON.parse(text);

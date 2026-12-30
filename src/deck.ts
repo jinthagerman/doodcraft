@@ -43,7 +43,7 @@ export class Deck {
     const { id, name, owner, status, address, actions } = this.worlds.view(world, user);
     const needs = needsOf(world);
     return {
-      id, name, owner, mine: world.owner_id === user.id, status, address, actions,
+      id, name, owner, mine: world.owner_id === user.id, status, address, oldAddresses: this.worlds.oldAddresses(world), actions,
       minecraft: await this.worlds.minecraft(world),
       loader: needs && !isPlain(needs) ? needs.loader : null,
       canExport: this.transfers.canExport(user, world),

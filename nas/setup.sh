@@ -33,6 +33,7 @@ fi
 mkdir -p /pelican-data/database /pelican-data/plugins \
   /pelican-data/storage/avatars /pelican-data/storage/fonts /pelican-data/storage/icons
 touch /pelican-data/database/database.sqlite
+cp /setup/php-small.conf /pelican-data/php-small.conf
 chown -R www-data:www-data /pelican-data
 chmod 700 /pelican-data
 chmod 600 /pelican-data/.env

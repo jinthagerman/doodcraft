@@ -22,6 +22,8 @@ export interface WorldView {
   address: string | null;
   actions: Signal[];
   canRemove: boolean;
+  /** Whether this person may rename or delete it. */
+  canChange: boolean;
   /** Something to tell the person about it. */
   note: string | null;
   /** Only shown to parents. */
@@ -165,6 +167,19 @@ export class Worlds {
       .all() as unknown as World[];
   }
 
+  /** The addresses it had under earlier names, which still work. */
+  oldAddresses(world: World): string[] {
+    const { proxy } = this.config;
+    if (!proxy) return [];
+    return this.db.prepare("SELECT slug FROM old_slugs WHERE world_id = ? ORDER BY slug").all(world.id).map((r) => `${r.slug}.${proxy.domain}`);
+  }
+
+  /** Also by a name it had before. */
+  private bySlug(slug: string): World | undefined {
+    const old = this.db.prepare("SELECT world_id FROM old_slugs WHERE slug = ?").get(slug)?.world_id;
+    return this.all().find((w) => w.slug === slug || w.id === old);
+  }
+
   get(id: number): World {
     const world = this.all().find((w) => w.id === id);
     if (!world) throw new UserError("That world doesn't exist any more.", 404);
@@ -236,6 +251,7 @@ export class Worlds {
       address: this.seen.get(world.id)?.address ?? null,
       actions,
       canRemove: manages && this.isGone(world),
+      canChange: user.role === "parent" && world.pelican_id !== null && !this.isGone(world),
       note: this.note(world, user),
       ...(user.role === "parent" && this.hosts.several && { host: this.hosts.find(this.hostOf(world))?.name, canRescue: this.isStranded(world) }),
       ...(user.role === "parent" && world.phase === "ready" && { backup: { at: world.saved_at, failed: world.backup_failed === 1 } }),
@@ -295,19 +311,24 @@ export class Worlds {
 
   /** The name as it will be used, or a UserError if this person can't make a world with it now. */
   checkNew(user: User, name: string): { name: string; slug: string } {
+    const wanted = this.checkName(name);
+    const mine = this.countOf(user);
+    if (user.role === "kid" && mine >= this.config.maxWorldsPerKid) {
+      throw new UserError(`You already have ${mine} worlds, which is the most you can have. Ask a parent for help.`, 409);
+    }
+    return wanted;
+  }
+
+  /** `id` is the world that is to have it, if there is one already. */
+  private checkName(name: string, id?: number): { name: string; slug: string } {
     name = name.replace(/\s+/g, " ").trim();
     if (!name) throw new UserError("Give your world a name first.");
     if ([...name].length > 24) throw new UserError("That name is too long. Use up to 24 letters.");
     if (/\p{C}/u.test(name)) throw new UserError("That name has letters that can't be used.");
     const slug = slugify(name);
     if (!slug) throw new UserError("Use some letters from A to Z or numbers in the name.");
-    if (RESERVED.has(slug) || this.all().some((w) => w.slug === slug)) {
-      throw new UserError("That name is already used. Try another one.", 409);
-    }
-    const mine = this.countOf(user);
-    if (user.role === "kid" && mine >= this.config.maxWorldsPerKid) {
-      throw new UserError(`You already have ${mine} worlds, which is the most you can have. Ask a parent for help.`, 409);
-    }
+    const has = this.bySlug(slug);
+    if (RESERVED.has(slug) || (has && has.id !== id)) throw new UserError("That name is already used. Try another one.", 409);
     return { name, slug };
   }
 
@@ -385,8 +406,8 @@ export class Worlds {
     host = host.toLowerCase().replace(/\.$/, "");
     if (!host.endsWith(suffix)) throw refused;
     const slug = host.slice(0, -suffix.length);
-    const world = this.all().find((w) => w.slug === slug && w.phase === "ready");
-    if (!world) throw refused;
+    const world = this.bySlug(slug);
+    if (world?.phase !== "ready") throw refused;
     uuid = uuid.toLowerCase();
     if (!guestList(this.db, world.id).some((g) => g.uuid === uuid)) {
       recordKnock(this.db, world.id, { uuid, name: player }, this.now());
@@ -483,7 +504,84 @@ export class Worlds {
   async remove(user: User, id: number) {
     const world = this.get(id);
     if (user.role !== "parent" && user.id !== world.owner_id) throw new UserError(`Only ${world.owner} or a parent can do that.`, 403);
-    if (!this.isGone(world)) throw new UserError("Delete this world's server in Pelican first.", 409);
+    if (!this.isGone(world)) throw new UserError("This world still exists. A parent can delete it.", 409);
+    this.forget(id);
+  }
+
+  /** A new name, also in the address. The old address keeps working. */
+  rename(user: User, id: number, wanted: string): Promise<WorldView> {
+    return this.exclusive(async () => {
+      if (user.role !== "parent") throw new UserError("Only a parent can do that.", 403);
+      const world = this.get(id);
+      const { name, slug } = this.checkName(wanted, id);
+      // Until then it is looked for in Pelican by its first name.
+      if (world.pelican_id === null || world.moving) throw new UserError("That world is busy. Try again in a minute.", 409);
+      this.db.exec("BEGIN");
+      try {
+        if (slug !== world.slug) {
+          this.db.prepare("INSERT INTO old_slugs (slug, world_id) VALUES (?, ?)").run(world.slug, id);
+          this.db.prepare("DELETE FROM old_slugs WHERE slug = ?").run(slug);
+        }
+        this.db.prepare("UPDATE worlds SET name = ?, slug = ? WHERE id = ?").run(name, slug, id);
+        this.db.exec("COMMIT");
+      } catch (e) {
+        this.db.exec("ROLLBACK");
+        throw e;
+      }
+      console.log(`${world.slug} is now ${slug}`);
+      // Only so that it can be recognised there.
+      const names = [[world.pelican_id, name], ...this.copies(id).map((c) => [c.pelican_id, `${name} (old copy)`])] as [number, string][];
+      for (const [server, title] of names) {
+        await this.pelican.rename(server, title).catch((e) => console.error(`renaming ${slug} in Pelican:`, (e as Error).message));
+      }
+      await this.refreshAnew();
+      return this.view(this.get(id), user);
+    });
+  }
+
+  /** Delete a world for good, with its old copies and every backup. `name` has to be its name, so it can't happen by accident. */
+  delete(user: User, id: number, name: string): Promise<void> {
+    return this.exclusive(async () => {
+      if (user.role !== "parent") throw new UserError("Only a parent can do that.", 403);
+      await this.refreshAnew();
+      const world = this.get(id);
+      if (name.replace(/\s+/g, " ").trim().toLowerCase() !== world.name.toLowerCase()) throw new UserError("That isn't the world's name.");
+      if (!this.reachable) throw new UserError("Can't reach the server computer right now.", 502);
+      if (this.isStranded(world)) throw new UserError("The computer it lives on is off. Turn it on first, or its files would stay there.", 409);
+      if (world.pelican_id === null || !["asleep", "failed", "broken", "missing"].includes(this.status(world))) {
+        throw new UserError("Put the world to sleep first.", 409);
+      }
+      if (this.copying.has(id)) throw new UserError("It's being backed up right now. Try again in a minute.", 409);
+      const copies = this.copies(id);
+      const hosts = [...(world.phase === "missing" ? [] : [this.hostOf(world)]), ...copies.map((c) => this.hostOfCopy(c)).filter((h) => h !== undefined)];
+      if (!hosts.every((h) => this.hosts.isUp(h))) {
+        throw new UserError("A computer that has files of this world is off. Turn it on first, or they would stay there.", 409);
+      }
+      this.held.add(id); // so that no backup begins
+      try {
+        // The world itself goes last. Until then it still works, whatever goes wrong.
+        for (const copy of copies) {
+          await this.pelican.remove(copy.pelican_id);
+          this.db.prepare("DELETE FROM world_copies WHERE pelican_id = ?").run(copy.pelican_id);
+          this.strays.delete(copy.pelican_id);
+          if (world.newest?.startsWith(`${copy.pelican_uuid}/`)) {
+            this.set(id, "newest", null);
+            this.markChanged(world);
+          }
+        }
+        await this.pelican.remove(world.pelican_id);
+      } catch (e) {
+        console.error(`deleting ${world.slug}:`, (e as Error).message);
+        throw new UserError("The server computer couldn't delete all of it. Try again in a moment.", 502);
+      } finally {
+        this.held.delete(id);
+      }
+      this.forget(id);
+      console.log(`${world.slug} was deleted by ${user.name}`);
+    });
+  }
+
+  private forget(id: number) {
     // Or its import would wait for the world to be sent again.
     this.db.prepare("DELETE FROM imports WHERE world_id = ?").run(id);
     this.db.prepare("DELETE FROM worlds WHERE id = ?").run(id);
