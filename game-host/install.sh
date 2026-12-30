@@ -28,6 +28,9 @@ done
 echo "== Docker and Wings"
 bash ./wings.sh v1.0.0
 
+echo "== Firewall around the worlds"
+bash ./firewall.sh "$NAS_IP" "$(get DOODCRAFT_PORT)"
+
 BACKUPS=/var/lib/pelican/backups
 UNIT=$(systemd-escape --path "$MOUNT")
 if [ -n "$FOLDER" ]; then
@@ -80,6 +83,9 @@ for _ in $(seq 60); do
   sleep 1
 done
 [ -n "${ready:-}" ] || { journalctl -u wings -n 20 --no-pager >&2; fail "Wings did not start"; }
+# The firewall goes by this name.
+[ "$(docker network inspect -f '{{index .Options "com.docker.network.bridge.name"}}' pelican_nw)" = pelican0 ] ||
+  { systemctl stop wings; fail "the worlds' network has another name than the firewall expects, so Wings was stopped"; }
 
 if command -v ufw >/dev/null && ufw status | grep -q '^Status: active'; then
   echo "NOTE: the ufw firewall is on. Allow 8081/tcp and 25570-25599/tcp from your home network."

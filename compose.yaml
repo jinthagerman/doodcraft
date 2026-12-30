@@ -4,7 +4,7 @@ name: doodcraft
 services:
   # Prepares everything, then stops. It is meant to show as "exited".
   setup:
-    image: ghcr.io/jinthagerman/doodcraft-setup:0.1.2
+    image: ghcr.io/jinthagerman/doodcraft-setup:0.1.3
     container_name: doodcraft-setup
     environment: &panel-settings
       APP_URL: http://${NAS_IP}:8000
@@ -44,7 +44,7 @@ services:
       - ./data/pelican:/pelican-data
 
   doodcraft:
-    image: &doodcraft ghcr.io/jinthagerman/doodcraft:0.1.2
+    image: &doodcraft ghcr.io/jinthagerman/doodcraft:0.1.3
     container_name: doodcraft
     restart: unless-stopped
     init: true
@@ -69,7 +69,7 @@ services:
 
   # What players connect to. The only thing here that your router forwards a port to, so it gets no folder but its own settings.
   velocity:
-    image: ghcr.io/jinthagerman/doodcraft-velocity:0.1.2
+    image: ghcr.io/jinthagerman/doodcraft-velocity:0.1.3
     container_name: doodcraft-velocity
     restart: unless-stopped
     init: true

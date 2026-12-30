@@ -51,7 +51,9 @@ If the containers don't run on your NAS, stop here. Everything can run on the ga
 
        cd doodcraft && sudo bash install.sh
 
-   It checks each step and says what to fix. It can be run again.
+   It checks each step and says what to fix. It can be run again. It also adds a firewall, in case someone's mod is malicious:
+   worlds can reach the internet and the doodcraft page, but nothing else at home, not the backups, and not each other. Only
+   the NAS can reach the worlds.
 4. The folder holds keys. Delete it from the game host and from the NAS when you are done.
 
 ## 5. People
@@ -97,6 +99,8 @@ name, address and backups stay the same. This takes a minute or two, and whoever
   disconnects players. If the release notes say so, also copy the new `to-game-host/doodcraft` over and run `install.sh` again.
 - **A changed address:** change it in `.env`, build the project again, copy the new `to-game-host/doodcraft` over and run
   `install.sh` again.
+- **If worlds run but nobody can join,** the NAS may reach the game host from another address than `NAS_IP`, such as its second
+  network port. The firewall only lets in `NAS_IP`.
 - **If the NAS is off or restarts,** everyone is disconnected, nobody can join, and no backups are made. Worlds that are awake
   keep running, and everything continues by itself once it is back.
 - **If players lag** while the NAS converts video or unpacks downloads, limit how much those may do at once.
