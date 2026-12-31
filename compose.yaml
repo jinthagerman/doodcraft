@@ -4,7 +4,7 @@ name: doodcraft
 services:
   # Prepares everything, then stops. It is meant to show as "exited".
   setup:
-    image: ghcr.io/jinthagerman/doodcraft-setup:0.1.3
+    image: ghcr.io/jinthagerman/doodcraft-setup:0.1.4
     container_name: doodcraft-setup
     environment: &panel-settings
       APP_URL: http://${NAS_IP}:8000
@@ -19,6 +19,7 @@ services:
       GAME_HOST_IP: ${GAME_HOST_IP}
       JOIN_DOMAIN: ${JOIN_DOMAIN}
       NAS_BACKUP_FOLDER: ${NAS_BACKUP_FOLDER:-}
+      BACKUP_IP: ${BACKUP_IP:-}
       ACCEPT_MINECRAFT_EULA: ${ACCEPT_MINECRAFT_EULA:-false}
       MAX_AWAKE_MEMORY_MB: ${MAX_AWAKE_MEMORY_MB:-4096}
       MORE_GAME_HOSTS: ${MORE_GAME_HOSTS:-}
@@ -44,7 +45,7 @@ services:
       - ./data/pelican:/pelican-data
 
   doodcraft:
-    image: &doodcraft ghcr.io/jinthagerman/doodcraft:0.1.3
+    image: &doodcraft ghcr.io/jinthagerman/doodcraft:0.1.4
     container_name: doodcraft
     restart: unless-stopped
     init: true
@@ -69,7 +70,7 @@ services:
 
   # What players connect to. The only thing here that your router forwards a port to, so it gets no folder but its own settings.
   velocity:
-    image: ghcr.io/jinthagerman/doodcraft-velocity:0.1.3
+    image: ghcr.io/jinthagerman/doodcraft-velocity:0.1.4
     container_name: doodcraft-velocity
     restart: unless-stopped
     init: true

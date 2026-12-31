@@ -9,6 +9,7 @@ is_ip() { echo "$1" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}$'; }
 is_ip "${NAS_IP:-}" || fail "set NAS_IP in .env to this NAS's address, like 192.168.1.10"
 is_ip "${GAME_HOST_IP:-}" || fail "set GAME_HOST_IP in .env to the game host's address, like 192.168.1.20"
 [ "$NAS_IP" != "$GAME_HOST_IP" ] || fail "NAS_IP and GAME_HOST_IP are the same"
+[ -z "${BACKUP_IP:-}" ] || is_ip "$BACKUP_IP" || fail "BACKUP_IP in .env must be an address, like 192.168.1.11, or empty"
 [ -n "${JOIN_DOMAIN:-}" ] || fail "set JOIN_DOMAIN in .env, like mc.example.com"
 [ "${ACCEPT_MINECRAFT_EULA:-}" = true ] || fail "read https://aka.ms/MinecraftEULA, then set ACCEPT_MINECRAFT_EULA=true in .env"
 is_mb() { echo "$1" | grep -qE '^[1-9][0-9]*$'; }
@@ -87,6 +88,7 @@ folder() { # everything one host needs: folder name, Pelican's number, address
     echo "DOODCRAFT_PORT=${DOODCRAFT_PORT:-8080}"
     echo "GAME_HOST_IP=$3"
     echo "NAS_BACKUP_FOLDER=${NAS_BACKUP_FOLDER:-}"
+    echo "BACKUP_IP=${BACKUP_IP:-$NAS_IP}"
   } > "$to/settings"
 }
 folder doodcraft "$node" "$GAME_HOST_IP"

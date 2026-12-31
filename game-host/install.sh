@@ -14,6 +14,7 @@ get() { sed -n "s/^$1=//p" settings; }
 NAS_IP=$(get NAS_IP)
 GAME_HOST_IP=$(get GAME_HOST_IP)
 FOLDER=$(get NAS_BACKUP_FOLDER)
+BACKUP_IP=$(get BACKUP_IP)
 MOUNT=/mnt/doodcraft-backups
 
 echo "== Checking the network"
@@ -43,7 +44,7 @@ if [ -n "$FOLDER" ]; then
 Description=World backups on the NAS
 
 [Mount]
-What=$NAS_IP:$FOLDER
+What=$BACKUP_IP:$FOLDER
 Where=$MOUNT
 Type=nfs
 Options=soft,timeo=100,retrans=3,noatime,nosuid,nodev,noexec
@@ -66,7 +67,7 @@ END
   systemctl start "$UNIT.automount"
   test="$MOUNT/.doodcraft-test"
   { echo works > "$test" && [ "$(cat "$test")" = works ] && rm "$test"; } ||
-    fail "can't write to $FOLDER on the NAS. Check that NFS is on and that the folder allows $GAME_HOST_IP to read and write."
+    fail "can't write to $FOLDER on $BACKUP_IP. Check that NFS is on and that the folder allows $GAME_HOST_IP to read and write."
   BACKUPS=$MOUNT/worlds
 elif [ -f "/etc/systemd/system/$UNIT.automount" ]; then
   systemctl disable -q --now "$UNIT.automount" || true

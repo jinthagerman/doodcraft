@@ -91,6 +91,12 @@ name, address and backups stay the same. This takes a minute or two, and whoever
 - **Old copies** stay behind in Pelican, marked "(old copy)", with their backups. They take disk space, but are never started.
   Deleting a world on the page deletes those too.
 
+## When the NAS has too little memory
+
+Pelican, the page and Velocity can run on another always-on machine or VM with Docker, while the backups stay on the NAS. Set
+`NAS_IP` to that machine's address and `BACKUP_IP` to the NAS's. Use a different machine or VM than the game host, because the
+firewall keeps the two apart. Worlds can then only move to another game host while their own is on.
+
 ## Looking after it
 
 - **More memory in the game host:** raise `MAX_AWAKE_MEMORY_MB` in `.env` and build the project again.
